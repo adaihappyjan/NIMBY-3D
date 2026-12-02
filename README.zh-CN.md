@@ -23,7 +23,7 @@ Nimby3D 在<b>游戏自己的窗口里</b>把 NIMBY Rails 的地图变成 3D 世
 地形，地面、高架和隧道里的轨道，车站和列车，全部来自你的存档和游戏自带的地图。<br>
 照常玩你的游戏；想看看的时候，按住鼠标中键拖一下就行。
 
-[功能](#功能) · [快速开始](#快速开始) · [按键](#游戏内按键) · [列车模型](#给你的列车模组做-3d-模型) · [常见问题](#常见问题)
+[功能](#功能) · [快速开始](#快速开始) · [按键](#游戏内按键) · [列车模型](#给你的列车模组做-3d-模型) · [源码与技术栈](#源码与技术栈) · [常见问题](#常见问题)
 
 </div>
 
@@ -206,6 +206,29 @@ Nimby3D 没有代码签名，所以 SmartScreen 会先问一下：点 <b>更多�
 <br>
 关闭游戏，打开 Nimby3D，点 <b>卸载并删除</b>。它会先列出清单。然后删除 Nimby3D 文件夹即可。Nimby3D 自己的设置在 <code>%LOCALAPPDATA%\Nimby3D</code>。
 </details>
+
+## 源码与技术栈
+
+| 组件 | 实现 | 源码 |
+| --- | --- | --- |
+| 游戏内渲染器 | C++20 编写的 ReShade 插件，通过 Direct3D 11 和 HLSL 绘制地形、铁路、车辆和植被。 | [插件入口](src/addon.cpp) · [场景着色器](src/scene_hlsl.h) |
+| 光影包 | 可选后端读取 Iris/OptiFine 格式的光影包，在 OpenGL 中运行 GLSL，通过 WGL 与 Direct3D 共享显卡资源。 | [渲染接口](src/iris/bridge.h) · [光影包运行时](src/iris/runtime.h) |
+| 地图与几何 | 后台线程读取 PMTiles 高程和矢量瓦片，轨道附近的建筑使用 Clipper2 裁剪。 | [瓦片加载](src/loader.h) · [地图解码](src/tiles.h) · [铁路净空](src/railcut.h) |
+| 桌面管理器 | C# 启动器运行 Python 管理器，界面使用 HTML、CSS 和 JavaScript，通过 pywebview 与 WebView2 显示。 | [启动器](release/Nimby3DLauncher.cs) · [管理器](manager/app.py) · [界面](manager/ui/) |
+| 模型工具 | 列车编辑器读取 GLB，导出 GOV2 网格及动画绑定数据。独立的 Python 工具生成道路车辆和船只。 | [列车编辑器](manager/trainmodel/) · [环境车辆生成器](tools/make_ambient_models.py) |
+
+### 从源码构建
+
+在 64 位 Windows 上安装 Python 3.10 或更高版本，在仓库根目录执行以下命令。构建使用 Zig 自带的 Clang，所需的 ReShade 头文件和 Clipper2 源码已随仓库提供。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install ziglang==0.16.0
+.\.venv\Scripts\python.exe build.py --test
+.\.venv\Scripts\python.exe tests/test_trains.py
+```
+
+插件 `nimby3d.addon64`、光影包检查工具和设置定义文件输出到 `build/`。原生测试覆盖列车识别、环境车辆 GLB 加载和 HLSL 编译。若要将列车编辑器的输出与本地 GO 模型包比对，可将 `N3D_GO_REFERENCE` 指向该包的 `nimby3d` 子目录。直接游玩请下载 [Windows 发行包](https://github.com/adaihappyjan/NIMBY-3D/releases/latest)。
 
 ## 致谢
 

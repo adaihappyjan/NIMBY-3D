@@ -23,7 +23,7 @@ Nimby3D turns the NIMBY Rails map into a 3D world <b>in the game's own window</b
 terrain, track on the ground, on viaducts and in tunnels, stations and trains, built from your save and the game's own map.<br>
 Keep playing as usual; drag with the middle mouse button whenever you want to look around.
 
-[Features](#features) · [Quick start](#quick-start) · [Keys](#keys-in-the-game) · [Train models](#3d-models-for-your-train-mods) · [FAQ](#faq)
+[Features](#features) · [Quick start](#quick-start) · [Keys](#keys-in-the-game) · [Train models](#3d-models-for-your-train-mods) · [Source and technology stack](#source-and-technology-stack) · [FAQ](#faq)
 
 </div>
 
@@ -206,6 +206,29 @@ Click <b>Refresh save data</b> after building new track, or turn on <b>Auto-sync
 <br>
 Close the game, open Nimby3D and click <b>Uninstall &amp; delete</b>. It shows the list first. Then delete the Nimby3D folder. Nimby3D's own settings are in <code>%LOCALAPPDATA%\Nimby3D</code>.
 </details>
+
+## Source and technology stack
+
+| Component | Implementation | Source |
+| --- | --- | --- |
+| In-game renderer | C++20 ReShade add-on for Direct3D 11. HLSL draws terrain, railway geometry, trains and foliage. | [Add-on entry point](src/addon.cpp) · [Scene shaders](src/scene_hlsl.h) |
+| Shader packs | The optional backend reads Iris/OptiFine-format packs, runs GLSL passes in OpenGL and shares GPU resources with Direct3D through WGL interop. | [Render bridge](src/iris/bridge.h) · [Pack runtime](src/iris/runtime.h) |
+| Map and geometry | A background tile loader reads PMTiles elevation and vector data. Clipper2 handles polygon clipping for buildings along tracks. | [Tile loader](src/loader.h) · [Decoders](src/tiles.h) · [Rail clearance](src/railcut.h) |
+| Desktop manager | A C# Windows launcher starts the Python manager. Its HTML, CSS and JavaScript interface runs in pywebview with WebView2. | [Launcher](release/Nimby3DLauncher.cs) · [Manager](manager/app.py) · [Interface](manager/ui/) |
+| Models | The train editor imports GLB and exports GOV2 meshes with rig metadata. A separate Python generator builds ambient road vehicles and boats. | [Train editor](manager/trainmodel/) · [Traffic models](tools/make_ambient_models.py) |
+
+### Build from source
+
+From the repository root on 64-bit Windows, use Python 3.10 or newer and Zig's bundled Clang. The checkout includes the ReShade headers and Clipper2 sources used by the build.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install ziglang==0.16.0
+.\.venv\Scripts\python.exe build.py --test
+.\.venv\Scripts\python.exe tests/test_trains.py
+```
+
+The build writes the add-on (`nimby3d.addon64`), the shader-pack inspector and the settings schema to `build/`. The native checks cover train identification, ambient GLB loading and HLSL compilation. The editor tests also support comparison with a local GO model pack via `N3D_GO_REFERENCE`, set to its `nimby3d` directory. For a ready-to-play installation, use the [Windows release](https://github.com/adaihappyjan/NIMBY-3D/releases/latest).
 
 ## Credits
 
