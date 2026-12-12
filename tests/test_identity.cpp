@@ -6,6 +6,8 @@
 // the file of hashes read back.
 #include "../src/car_identity.h"
 
+#include <cctype>
+#include <clocale>
 #include <cstdio>
 
 using namespace n3d;
@@ -201,7 +203,7 @@ int main()
 		book.entries[0x61] = HashEntry();
 		book.entries[0x61].unit = bilevel; book.entries[0x61].from = hash_from::composition; book.entries[0x61].sure = kHashSession;
 		const std::string text = book.save_text(rs);
-		check(text.find("n3d-units 2") != std::string::npos && text.find("0000000000000060 2388066983/mp40_bl from=composition sure=90 seen=4") != std::string::npos,
+		check(text.find("n3d-units 2") != std::string::npos && text.find("0000000000000060\t2388066983/mp40_bl\tfrom=composition\tsure=90\tseen=4\n") != std::string::npos,
 			"written: the format's version, each hash's unit, where it was learnt, how sure, how often seen");
 		check(text.find("0000000000000061") == std::string::npos && text.find("ab498de77771b152") == std::string::npos, "the session's and the hints are not written");
 		UnitBook again;
@@ -223,7 +225,7 @@ int main()
 		book.entries[0x61] = HashEntry();
 		book.entries[0x61].unit = bilevel; book.entries[0x61].from = hash_from::cars; book.entries[0x61].sure = kHashVerified; book.entries[0x61].seen = 6;
 		const std::string text = book.save_text(rs);
-		check(text.find(gone + "\n") != std::string::npos && text.find(odd + "\n") != std::string::npos && text.find("0000000000000061 2388066983/bilevel1 from=cars") != std::string::npos,
+		check(text.find(gone + "\n") != std::string::npos && text.find(odd + "\n") != std::string::npos && text.find("0000000000000061\t2388066983/bilevel1\tfrom=cars\t") != std::string::npos,
 			"written again: the kept lines as they were, beside what is verified now");
 		UnitBook again;
 		again.load_text(text, rs);
@@ -232,7 +234,7 @@ int main()
 		book.entries[0xaa] = HashEntry();
 		book.entries[0xaa].unit = bicab; book.entries[0xaa].from = hash_from::cars; book.entries[0xaa].sure = kHashVerified;
 		const std::string relearnt = book.save_text(rs);
-		check(relearnt.find("00000000000000aa") == relearnt.rfind("00000000000000aa") && relearnt.find("00000000000000aa 2388066983/bicab1") != std::string::npos,
+		check(relearnt.find("00000000000000aa") == relearnt.rfind("00000000000000aa") && relearnt.find("00000000000000aa\t2388066983/bicab1\t") != std::string::npos,
 			"a kept hash learnt anew as an installed unit: written once, as what it is now");
 		// the first format's lines of a unit not installed are not carried into the new format
 		UnitBook v1;
@@ -436,6 +438,106 @@ int main()
 		check(picture_of(a) != picture_of(b), "two units of one base are two pictures");
 		c.layer1 = 0;
 		check(picture_of(c) == ((3u << 16) | 119u), "a sprite naming only its base: as before");
+	}
+
+	printf("the file: names with blanks in them, long ones, and the first release's lines\n");
+	{
+		// A local mod is known by its folder's name, and a folder may be "My Train Pack"; a unit's id may
+		// have blanks too. The first release wrote blanks between a line's fields and read a name back
+		// only up to its first blank: what was verified of such a mod was learnt anew every session.
+		RollingStock own;
+		const std::string long_mod(300, 'm'), long_id(250, 'u');
+		const char *pack = "[TrainUnit]\nid=loco\nlength=19.0\ntags=locomotive\n[TrainUnit]\nid=coach a\nlength=22.0\ntags=coach\n"
+						   "[TrainUnit]\nid=odd\tid\nlength=23.0\ntags=coach\n";
+		const std::string wide = "[TrainUnit]\nid=" + long_id + "\nlength=24.0\ntags=coach\n";
+		own.add_text(pack, strlen(pack), "My Train Pack");
+		own.add_text(wide.data(), wide.size(), long_mod);
+		own.finish();
+		const int32_t loco = named(own, "loco"), coach_a = named(own, "coach a"), odd = named(own, "odd\tid"), longest = named(own, long_id.c_str());
+		check(loco >= 0 && coach_a >= 0 && odd >= 0 && longest >= 0, "a mod in a folder with blanks in its name, a unit with one, one with a tab, and names of 551 bytes together");
+		UnitBook book;
+		const auto verified = [&](uint64_t h, int32_t u, uint16_t seen) {
+			book.entries[h] = HashEntry();
+			book.entries[h].unit = u; book.entries[h].from = hash_from::cars; book.entries[h].sure = kHashVerified; book.entries[h].seen = seen;
+		};
+		verified(0xC1, loco, 5);
+		verified(0xC2, coach_a, 6);
+		verified(0xC3, longest, 7);
+		verified(0xC4, odd, 8);
+		verified(0xC5, loco, 9);
+		const std::string text = book.save_text(own);
+		check(text.find("00000000000000c1\tMy Train Pack/loco\tfrom=cars\tsure=90\tseen=5\n") != std::string::npos &&
+			  text.find("00000000000000c2\tMy Train Pack/coach a\tfrom=cars\tsure=90\tseen=6\n") != std::string::npos,
+			"written with a tab between the fields: the names whole, blanks and all");
+		check(text.find("00000000000000c3\t" + long_mod + "/" + long_id + "\tfrom=cars\tsure=90\tseen=7\n00000000000000c5\t") != std::string::npos,
+			"a name longer than the old line's 512 bytes: whole, and the line after it its own");
+		check(text.find("00000000000000c4") == std::string::npos, "a name with a tab in it cannot be a field: not written (learnt again), and nothing else spoilt");
+		UnitBook again;
+		const UnitBook::LoadReport rep = again.load_text(text, own);
+		check(rep.version == 2 && rep.verified == 4 && rep.bad_lines == 0 && rep.unknown_units == 0 && rep.kept == 0 &&
+			  again.unit(0xC1) == loco && again.unit(0xC2) == coach_a && again.unit(0xC3) == longest && again.find(0xC5) != nullptr && again.find(0xC5)->seen == 9,
+			"read back: every one verified, as the unit it was");
+		check(again.save_text(own) == text, "and written once more: the same file");
+		// the first release's own lines (blanks between the fields): still read, and a name with blanks
+		// in it - which that release could not read back - is now read whole
+		UnitBook first;
+		const UnitBook::LoadReport r1 = first.load_text(
+			"# nimby3d: which unit each of the game's unit hashes is.\n"
+			"n3d-units 2\n"
+			"00000000000000d1 My Train Pack/loco from=cars sure=90 seen=5\r\n"
+			"00000000000000d2 My Train Pack/coach a from=composition sure=90 seen=2\n"
+			"00000000000000d3 My Train Pack/coach a from=cars sure=30 seen=0\n"
+			"00000000000000d4 My Train Pack/gone unit from=cars sure=90 seen=1\n"
+			"00000000000000d5 from=cars sure=90 seen=1\n"
+			"not a line of this file\n", own);
+		check(r1.version == 2 && r1.verified == 2 && r1.hints == 1 && first.unit(0xD1) == loco && first.unit(0xD2) == coach_a && first.find(0xD2)->from == hash_from::composition &&
+			  first.find(0xD2)->seen == 2 && first.sure(0xD3) == kHashHint,
+			"the first release's lines, blanks between the fields: read, the name all that stands before from=, sure= and seen=");
+		check(r1.unknown_units == 1 && r1.bad_lines == 2 && r1.kept == 3 && first.find(0xD4) == nullptr && first.find(0xD5) == nullptr,
+			"of those, a unit not installed and lines without a name or a hash: kept as they are, given to no car");
+		const std::string rewritten = first.save_text(own);
+		check(rewritten.find("00000000000000d1\tMy Train Pack/loco\tfrom=cars\tsure=90\tseen=5\n") != std::string::npos &&
+			  rewritten.find("00000000000000d4 My Train Pack/gone unit from=cars sure=90 seen=1\n") != std::string::npos && rewritten.find("not a line of this file\n") != std::string::npos,
+			"written again in the new form; the kept lines as they were");
+		// numbers no line should have: not past the ends of what holds them
+		UnitBook big;
+		big.load_text("n3d-units 2\n00000000000000e1\tMy Train Pack/loco\tfrom=cars\tsure=99999999999999999999\tseen=99999999999999999999\n"
+					  "00000000000000000000000e2\tMy Train Pack/loco\tfrom=cars\tsure=90\tseen=1\n", own);
+		check(big.sure(0xE1) == kHashVerified && big.find(0xE1)->seen == 60000 && big.find(0xE2) == nullptr,
+			"numbers too large for a line: held to the most there may be; a hash of more than sixteen digits is none");
+	}
+
+	printf("the game's locale\n");
+	{
+		// The game sets the player's locale. In a Western European one the byte A0 is a blank to isspace
+		// and to sscanf's %s, and A0 ends "a grave" (C3 A0) and one Chinese character in 64 (E4 B8 A0) in
+		// UTF-8: an id ending so lost its last byte in the lists, and a name was cut there in the file.
+		const char *was = setlocale(LC_ALL, nullptr);
+		const std::string before = was ? was : "C";
+		const char *set = setlocale(LC_ALL, "English_United States.1252");
+		if (set == nullptr)
+			set = setlocale(LC_ALL, ".1252");
+		const bool blank_a0 = set != nullptr && isspace(0xA0) != 0;
+		printf("  (locale %s: the byte A0 is %s to isspace)\n", set ? set : "not to be had here", blank_a0 ? "a blank" : "no blank");
+		RollingStock rs2;
+		const std::string txt = "[TrainUnit]\nid=caf\xC3\xA0\nlength=20\ntags=coach\n[TrainUnit]\nid=\xE5\x88\x97\xE8\xBD\xA6\xE4\xB8\xA0\nlength=21\ntags=coach\n";
+		rs2.add_text(txt.data(), txt.size(), "m \xC3\xA0 x");
+		rs2.finish();
+		check(rs2.units.size() == 2 && rs2.units[0].id == "caf\xC3\xA0" && rs2.units[1].id == "\xE5\x88\x97\xE8\xBD\xA6\xE4\xB8\xA0",
+			"the lists: an id ending in the byte A0 is read whole, whatever the locale");
+		UnitBook book;
+		book.entries[0xF1] = HashEntry();
+		book.entries[0xF1].unit = 0; book.entries[0xF1].from = hash_from::cars; book.entries[0xF1].sure = kHashVerified; book.entries[0xF1].seen = 3;
+		book.entries[0xF2] = HashEntry();
+		book.entries[0xF2].unit = 1; book.entries[0xF2].from = hash_from::cars; book.entries[0xF2].sure = kHashVerified; book.entries[0xF2].seen = 4;
+		const std::string text = book.save_text(rs2);
+		UnitBook again;
+		const UnitBook::LoadReport rep = again.load_text(text, rs2);
+		check(rep.verified == 2 && rep.unknown_units == 0 && again.unit(0xF1) == 0 && again.unit(0xF2) == 1, "the file: such names written and read back whole");
+		UnitBook first;
+		const UnitBook::LoadReport r1 = first.load_text("n3d-units 2\n00000000000000f3 m \xC3\xA0 x/caf\xC3\xA0 from=cars sure=90 seen=3\n", rs2);
+		check(r1.verified == 1 && first.unit(0xF3) == 0, "and the first release's line of one, blanks between the fields");
+		setlocale(LC_ALL, before.c_str());
 	}
 
 	printf("%s (%d failed)\n", failures == 0 ? "all passed" : "FAILED", failures);

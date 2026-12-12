@@ -105,13 +105,12 @@ inline std::vector<std::string> sure_mods(const RollingStock &rs, const std::vec
 	{
 		if (s == 0)
 			continue;
-		const std::vector<uint32_t> c = rs.units_of_span(s);
+		// (asked for every train of every picture: whether a length is of one mod is worked out once,
+		// with the lists - rollingstock.h, finish())
+		const std::vector<uint32_t> &c = rs.units_of_span(s);
 		if (c.empty())
 			continue;
-		bool one = true;
-		for (uint32_t u : c)
-			one = one && rs.units[u].mod == rs.units[c[0]].mod;
-		if (one && std::find(out.begin(), out.end(), rs.units[c[0]].mod) == out.end())
+		if (rs.span_of_one_mod(s) && std::find(out.begin(), out.end(), rs.units[c[0]].mod) == out.end())
 			out.push_back(rs.units[c[0]].mod);
 	}
 	return out;
@@ -121,10 +120,9 @@ inline bool length_only_of_mod(const RollingStock &rs, int32_t u, uint16_t span 
 {
 	if (!unit_ok(rs, u))
 		return false;
-	for (uint32_t c : rs.units_of_span(span != 0 ? span : rs.units[size_t(u)].span()))
-		if (rs.units[c].mod != rs.units[size_t(u)].mod)
-			return false;
-	return true;
+	const uint16_t s = span != 0 ? span : rs.units[size_t(u)].span();
+	const std::vector<uint32_t> &c = rs.units_of_span(s);
+	return c.empty() || (rs.span_of_one_mod(s) && rs.units[c[0]].mod == rs.units[size_t(u)].mod);
 }
 // A car (`span`; 0: unit u's own length) of a train sure of `mods`, taken for unit u: u's mod is not
 // one of them, while one of them has a unit as long. The train is that mod's; u is wrong.
@@ -135,10 +133,9 @@ inline bool other_mod(const RollingStock &rs, int32_t u, uint16_t span, const st
 	const std::string &m = rs.units[size_t(u)].mod;
 	if (std::find(mods.begin(), mods.end(), m) != mods.end())
 		return false;
-	for (uint32_t c : rs.units_of_span(span != 0 ? span : rs.units[size_t(u)].span()))
-		if (std::find(mods.begin(), mods.end(), rs.units[c].mod) != mods.end())
-			return true;
-	return false;
+	// (which mods have a unit of a length is worked out once, with the lists - rollingstock.h, finish() -:
+	// this is asked for every car of every picture)
+	return rs.span_has_mod(span != 0 ? span : rs.units[size_t(u)].span(), mods);
 }
 
 // What a record's car was seen as, lined up with a car of the train the game drew.
@@ -379,14 +376,28 @@ public:
 	// nimby3d_units.txt: what is verified, with where it was learnt from and how sure
 	std::string save_text(const RollingStock &rs) const
 	{
+		// A tab between a line's fields: a mod's folder, or a unit, may have blanks in its name, and the
+		// first release (0.1.0), which put blanks between the fields, read such a name back only up to
+		// its first blank - what was verified of a mod in a folder like "My Trains" was learnt anew
+		// every session. (That release still reads these lines, where the name has no blank: a tab is
+		// a blank to it. The format's number stays.) A line is as long as its name: put together in a
+		// buffer of 512 bytes, a long one lost its end and ran into the next.
 		std::string s = "# nimby3d: which unit each of the game's unit hashes is. Only what was verified (the trains on screen bore it out) is kept here;\n"
 						"# what a fit of the mods' compositions or the cars suggested is not, until verified. Delete this file to start again.\n"
-						"# <hash> <Workshop item>/<unit> from=<composition|cars> sure=<0..100> seen=<sightings>\n";
+						"# <hash> <Workshop item>/<unit> from=<composition|cars> sure=<0..100> seen=<sightings>, a tab between each two (a name may have blanks)\n";
 		s += "n3d-units " + std::to_string(kUnitsFileVersion) + "\n";
 		std::vector<std::pair<uint64_t, const HashEntry *>> list;
 		std::unordered_set<uint64_t> written;
+		// (a name with a tab or another control character in it cannot be a field of a line: not written,
+		// and learnt again next time)
+		const auto can_be_written = [](const std::string &name) {
+			for (char c : name)
+				if (uint8_t(c) < 32 || c == 127)
+					return false;
+			return true;
+		};
 		for (const auto &kv : entries)
-			if (kv.second.sure >= kHashVerified && unit_ok(rs, kv.second.unit))
+			if (kv.second.sure >= kHashVerified && unit_ok(rs, kv.second.unit) && can_be_written(unit_name(rs, kv.second.unit)))
 			{
 				list.push_back({ kv.first, &kv.second });
 				written.insert(kv.first);
@@ -394,10 +405,9 @@ public:
 		std::sort(list.begin(), list.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
 		for (const auto &kv : list)
 		{
-			char line[512];
-			snprintf(line, sizeof(line), "%016llx %s from=%s sure=%d seen=%u\n", (unsigned long long)kv.first, unit_name(rs, kv.second->unit).c_str(), hash_from::name(kv.second->from),
-				int(kv.second->sure), unsigned(kv.second->seen));
-			s += line;
+			char rest[96];
+			snprintf(rest, sizeof(rest), "\tfrom=%s\tsure=%d\tseen=%u\n", hash_from::name(kv.second->from), int(kv.second->sure), unsigned(kv.second->seen));
+			s += hex(kv.first) + "\t" + unit_name(rs, kv.second->unit) + rest;
 		}
 		// the lines of the file read that were not understood now, as they were (a hash written
 		// above again, learnt anew this session, is not written twice)
@@ -436,57 +446,54 @@ public:
 			if (first)
 			{
 				first = false;
-				int v = 0;
-				if (sscanf(line.c_str(), "n3d-units %d", &v) == 1)
+				if (line.compare(0, 10, "n3d-units ") == 0 && line.size() > 10 && line[10] >= '0' && line[10] <= '9')
 				{
-					rep.version = v;
+					rep.version = int(count_of(line, 10));
 					continue;
 				}
 			}
-			unsigned long long h = 0;
-			char name[400] = "", w3[64] = "", w4[64] = "", w5[64] = "";
-			const int got = sscanf(line.c_str(), "%llx %399s %63s %63s %63s", &h, name, w3, w4, w5);
+			const FileLine line_ = split_line(line, rep.version >= 2);
+			const uint64_t h = line_.hash;
 			// (the first format's lines are not kept: its file is moved aside, and what it held was
 			// only ever a hint)
 			const bool keep = rep.version >= 2 && kept_.size() < 100000;
-			if (got < 2)
+			if (line_.name.empty())
 			{
 				++rep.bad_lines;
 				if (keep)
-					kept_.push_back({ got >= 1, uint64_t(h), line });
+					kept_.push_back({ line_.has_hash, h, line });
 				continue;
 			}
-			const int32_t u = find_unit(rs, name);
+			const int32_t u = find_unit(rs, line_.name);
 			if (u < 0)
 			{
 				++rep.unknown_units;
 				if (keep)
-					kept_.push_back({ true, uint64_t(h), line });
+					kept_.push_back({ true, h, line });
 				continue;
 			}
 			HashEntry e;
 			e.unit = u;
 			if (rep.version >= 2)
 			{
-				int sure = 0;
-				unsigned seen = 0;
-				char from[64] = "";
-				for (const char *w : { (const char *)w3, (const char *)w4, (const char *)w5 })
+				unsigned sure = 0, seen = 0;
+				std::string from;
+				for (const std::string &w : line_.words)
 				{
-					if (strncmp(w, "from=", 5) == 0)
-						snprintf(from, sizeof(from), "%s", w + 5);
-					else if (strncmp(w, "sure=", 5) == 0)
-						sure = atoi(w + 5);
-					else if (strncmp(w, "seen=", 5) == 0)
-						seen = unsigned(strtoul(w + 5, nullptr, 10));
+					if (w.compare(0, 5, "from=") == 0)
+						from = w.substr(5);
+					else if (w.compare(0, 5, "sure=") == 0)
+						sure = count_of(w, 5);
+					else if (w.compare(0, 5, "seen=") == 0)
+						seen = count_of(w, 5);
 				}
-				e.from = hash_from::parse(from);
-				e.sure = uint8_t(sure >= kHashVerified ? kHashVerified : kHashHint);
+				e.from = hash_from::parse(from.c_str());
+				e.sure = uint8_t(sure >= unsigned(kHashVerified) ? kHashVerified : kHashHint);
 				e.seen = uint16_t(std::min(60000u, seen));
 				e.backed = e.sure >= kHashVerified ? 2 : 0;
 				(e.sure >= kHashVerified ? rep.verified : rep.hints) += 1;
 			}
-			else if (strcmp(w3, "composition") == 0)
+			else if (!line_.words.empty() && line_.words[0] == "composition")
 			{
 				e.from = hash_from::old_file;
 				e.sure = uint8_t(kHashHint);
@@ -518,6 +525,99 @@ private:
 		std::string text;
 	};
 	std::vector<KeptLine> kept_; // lines of the file read not understood now, written back as they were
+
+	// A line of the file: its hash, the unit's name, and the words after it.
+	struct FileLine
+	{
+		bool has_hash = false;
+		uint64_t hash = 0;
+		std::string name;               // empty: the line has none
+		std::vector<std::string> words; // from=..., sure=..., seen=... (the first format: where it was learnt from)
+	};
+	// A line as save_text writes it now has a tab between its fields. One without a tab is the first
+	// release's, or the first format's, with blanks between them. There (`fields`: the second format)
+	// the words from=, sure= and seen= at its end are the fields and all between the hash and them is
+	// the name, blanks and all; in the first format the name is one word, and the next where it was
+	// learnt from. Blanks are the space and the tab, whatever the game's locale is: sscanf's %s
+	// follows it, and under a Western European one cut a name at the byte A0 (the end of "à" and of
+	// one Chinese character in 64 in UTF-8).
+	static FileLine split_line(const std::string &line, bool fields)
+	{
+		FileLine out;
+		size_t at = 0;
+		while (at < line.size() && (line[at] == ' ' || line[at] == '\t'))
+			++at;
+		size_t digits = 0;
+		for (; at < line.size() && digits <= 16; ++at, ++digits)
+		{
+			const char c = line[at];
+			const int v = c >= '0' && c <= '9' ? c - '0' : (c >= 'a' && c <= 'f' ? c - 'a' + 10 : (c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1));
+			if (v < 0)
+				break;
+			out.hash = (out.hash << 4) | uint64_t(v);
+		}
+		if (digits == 0 || digits > 16 || (at < line.size() && line[at] != ' ' && line[at] != '\t'))
+			return out; // (no hash: not a line of this file)
+		out.has_hash = true;
+		if (line.find('\t', at) != std::string::npos)
+		{
+			// tabs: the name, then the words
+			bool named = false;
+			while (at < line.size())
+			{
+				const size_t end = std::min(line.find('\t', at), line.size());
+				if (end > at)
+				{
+					if (!named)
+						out.name = line.substr(at, end - at);
+					else
+						out.words.push_back(line.substr(at, end - at));
+					named = true;
+				}
+				at = end + 1;
+			}
+			return out;
+		}
+		// blanks: every word, and where each begins
+		std::vector<std::pair<size_t, size_t>> word;
+		while (at < line.size())
+		{
+			while (at < line.size() && line[at] == ' ')
+				++at;
+			const size_t end = std::min(line.find(' ', at), line.size());
+			if (end > at)
+				word.push_back({ at, end });
+			at = end;
+		}
+		if (word.empty())
+			return out;
+		size_t name_words = 1;
+		if (fields)
+		{
+			name_words = word.size();
+			while (name_words > 0)
+			{
+				const size_t a = word[name_words - 1].first;
+				if (line.compare(a, 5, "from=") != 0 && line.compare(a, 5, "sure=") != 0 && line.compare(a, 5, "seen=") != 0)
+					break;
+				--name_words;
+			}
+			if (name_words == 0)
+				return out; // (fields and no name)
+		}
+		out.name = line.substr(word[0].first, word[name_words - 1].second - word[0].first);
+		for (size_t k = name_words; k < word.size(); ++k)
+			out.words.push_back(line.substr(word[k].first, word[k].second - word[k].first));
+		return out;
+	}
+	// the number written at `at` in `s` (digits; none: 0; no more than a thousand million)
+	static unsigned count_of(const std::string &s, size_t at)
+	{
+		unsigned v = 0;
+		for (; at < s.size() && s[at] >= '0' && s[at] <= '9'; ++at)
+			v = std::min(100000000u, v) * 10u + unsigned(s[at] - '0');
+		return v;
+	}
 
 	// Another hash than `h` is verified as unit `u`. (One unit, one hash: `h` taken for it would be
 	// put back to a hint at once by claim.)

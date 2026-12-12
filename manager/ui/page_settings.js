@@ -63,6 +63,7 @@
           const r = await ctx.call("settings_get", {});
           if (seq !== loadSeq) return;
           data = r;
+          overlay(); // (changes still on their way to the file stay shown)
         } catch (e) {
           if (!quiet) ctx.toast(e.message, "error");
         }
@@ -220,28 +221,48 @@
         renderPages();
         $("#st-reset-all").disabled = !(data && data.schema && data.game) || !shown().some(changed);
       }
-      async function write(changes, focusKey) {
-        const before = Object.assign({}, data.values);
-        Object.entries(changes).forEach(([k, v]) => {
+      // A change is shown at once and written to nimby3d.ini in its turn: the writes go one after another, in the
+      // order they were made, and after each the file is read again. `pending` holds the changes not answered yet;
+      // they are laid over whatever was read, so the answer to one change never puts another back. A change that
+      // fails gives way to what the file holds (or, when that cannot be read either, to the value there was before).
+      const pending = [];
+      let writing = Promise.resolve();
+      function overlay() {
+        if (!data || !data.values) return;
+        pending.forEach((c) => Object.entries(c).forEach(([k, v]) => {
           const s = shown().find((x) => x.key === k);
-          data.values[k] = v === null ? Number(s.default) : Number(v);
-        });
-        Object.keys(changes).forEach(refreshRow);
-        try {
-          await ctx.call("settings_set", { changes });
-          const r = await ctx.call("settings_get", {});
-          data = r;
-          Object.keys(changes).forEach(refreshRow);
-          renderWhere();
-        } catch (e) {
-          data.values = before;
-          Object.keys(changes).forEach(refreshRow);
-          ctx.toast(e.message, "error");
-        }
-        if (focusKey) {
-          const el = root.querySelector(`.st-row[data-key="${CSS.escape(focusKey)}"] [data-set]`);
-          if (el && document.activeElement === document.body) el.focus();
-        }
+          if (s) data.values[k] = v === null ? Number(s.default) : Number(v);
+        }));
+      }
+      function write(changes, focusKey) {
+        if (!data || !data.values) return writing;
+        const keys = Object.keys(changes), before = {};
+        keys.forEach((k) => { before[k] = data.values[k]; });
+        pending.push(changes);
+        overlay();
+        keys.forEach(refreshRow);
+        const job = async () => {
+          let notWritten = null, notRead = null, fresh = null;
+          try { await ctx.call("settings_set", { changes }); } catch (e) { notWritten = e; }
+          pending.splice(pending.indexOf(changes), 1);
+          try { fresh = await ctx.call("settings_get", {}); } catch (e) { notRead = e; }
+          if (fresh) {
+            loadSeq++; // (a reading asked for earlier is older than this one)
+            data = fresh;
+          } else if (notWritten && data && data.values) {
+            keys.forEach((k) => { if (before[k] === undefined) delete data.values[k]; else data.values[k] = before[k]; });
+          } // (written but not read again: what is shown is what was written)
+          overlay();
+          keys.concat(pending.flatMap((c) => Object.keys(c))).forEach(refreshRow);
+          if (fresh) renderWhere();
+          if (notWritten || notRead) ctx.toast((notWritten || notRead).message, "error");
+          if (focusKey) {
+            const el = root.querySelector(`.st-row[data-key="${CSS.escape(focusKey)}"] [data-set]`);
+            if (el && document.activeElement === document.body) el.focus();
+          }
+        };
+        writing = writing.then(job, job);
+        return writing;
       }
       const main = $("#st-main");
       main.addEventListener("click", (ev) => {
@@ -297,6 +318,7 @@
           ok: T("全部恢复默认", "Reset all"), danger: true });
         if (!yes) return;
         try {
+          await writing; // (changes still on their way are written first, then everything goes back)
           await ctx.call("settings_reset_all", {});
           ctx.toast(T("已全部恢复默认", "Everything is back at its default"), "ok");
         } catch (e) { ctx.toast(e.message, "error"); }

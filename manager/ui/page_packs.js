@@ -186,7 +186,8 @@
         }
       }
       $("#pk-add-zip").addEventListener("click", () => run(async () => {
-        const path = await ctx.pickFile({ title: T("选择光影包（.zip）", "Choose a shader pack (.zip)"), filters: [[T("光影包", "Shader pack"), "*.zip"]] });
+        // ("all files" is given here so that the backend does not add its own, which is in English)
+        const path = await ctx.pickFile({ title: T("选择光影包（.zip）", "Choose a shader pack (.zip)"), filters: [[T("光影包", "Shader pack"), "*.zip"], [T("所有文件", "All files"), "*.*"]] });
         if (path) await addPack(path, false);
       }));
       $("#pk-add-dir").addEventListener("click", () => run(async () => {
@@ -250,73 +251,107 @@
         return s || String(v);
       }
 
+      // The editor's state is one object, `ed`, replaced when the editor is closed or opened for another pack. Every
+      // function that waits for the backend keeps the object it started with (`e`) and looks, after the wait,
+      // whether it is still the one on the page (`ed === e`): if not, nothing of the page is touched.
       async function openEditor(name) {
-        if (ed && ed.name !== name && dirty()) {
+        if (ed && ed.name === name && (ed.loading || dirty())) {
+          // the pack already open, with changes not saved (or still being read): show it, as it is
+          $("#pk-editor").scrollIntoView({ behavior: "smooth", block: "start" });
+          return;
+        }
+        if (ed && dirty()) {
           const yes = await ctx.confirm({ title: T("放弃没有保存的改动？", "Discard the changes not saved?"),
             body: T(`${shortName(ed.name)} 的选项还没有保存。`, `The options of ${shortName(ed.name)} are not saved yet.`), ok: T("放弃", "Discard"), danger: true });
           if (!yes) return;
         }
-        ed = { name, data: null, loading: true, profile: "", chosen: {}, profDefaults: null, search: "", open: new Set(), saved: undefined };
+        const e = ed = { name, data: null, loading: true, profile: "", chosen: {}, profDefaults: null, search: "", open: new Set(), saved: undefined };
         renderEditor();
         $("#pk-editor").scrollIntoView({ behavior: "smooth", block: "start" });
         try {
           const d = await ctx.call("packs_info", { name });
-          if (!ed || ed.name !== name) return;
-          ed.data = d;
-          ed.profile = (d.current && d.current.profile) || "";
-          ed.chosen = Object.assign({}, (d.current && d.current.options) || {});
-          ed.profDefaults = d.profile_defaults || null;
+          if (ed !== e) return;
+          e.data = d;
+          e.profile = (d.current && d.current.profile) || "";
+          e.chosen = Object.assign({}, (d.current && d.current.options) || {});
+          e.profDefaults = d.profile_defaults || null;
           if (d.info) {
-            ed.saved = snapshot();
-            if (ed.profile && !(d.info.profiles || []).some((p) => p.name === ed.profile)) {
-              ed.badProfile = ed.profile; // (a profile the pack does not have keeps it from opening: saving takes it out)
-              ed.profile = "";
-              ed.profDefaults = null;
+            e.saved = snapshot();
+            if (e.profile && !(d.info.profiles || []).some((p) => p.name === e.profile)) {
+              e.badProfile = e.profile; // (a profile the pack does not have keeps it from opening: saving takes it out)
+              e.profile = "";
+              e.profDefaults = null;
             }
+            if (!e.profile || e.profDefaults) e.known = { profile: e.profile, profDefaults: e.profDefaults };
           }
-        } catch (e) {
-          if (!ed || ed.name !== name) return;
-          ed.fail = e.message;
+        } catch (err) {
+          if (ed !== e) return;
+          e.fail = err.message;
         }
-        ed.loading = false;
+        e.loading = false;
         renderEditor();
       }
+      // A profile changes what "not set" means for every option, so its own values have to be known: while they are
+      // being read the options cannot be changed or saved, and when they cannot be read the profile there was
+      // (`known`: the last one whose values are here) stays.
+      const profUnknown = () => !!(ed && ed.profile && !ed.profDefaults);
       async function setProfile(p) {
-        ed.profile = p;
-        ed.profDefaults = null;
-        if (p) {
-          ed.profLoading = true;
-          renderEditor();
-          try {
-            const d = await ctx.call("packs_info", { name: ed.name, profile: p });
-            if (ed && ed.profile === p) ed.profDefaults = d.profile_defaults || null;
-          } catch (e) { ctx.toast(e.message, "error"); }
-          ed.profLoading = false;
-        }
+        const e = ed;
+        if (!e) return;
+        const my = e.profSeq = (e.profSeq || 0) + 1; // (a later choice of profile makes this one's answer old)
+        e.profile = p;
+        e.profDefaults = null;
+        e.profLoading = !!p;
+        if (!p) e.known = { profile: "", profDefaults: null };
         renderEditor();
+        if (!p) return;
+        let d = null, failure = null;
+        try { d = await ctx.call("packs_info", { name: e.name, profile: p }); } catch (err) { failure = err; }
+        if (e.profSeq !== my) return;
+        e.profLoading = false;
+        if (d && d.profile_defaults) {
+          e.profDefaults = d.profile_defaults;
+          e.known = { profile: p, profDefaults: d.profile_defaults };
+        } else {
+          const back = e.known || { profile: "", profDefaults: null };
+          e.profile = back.profile;
+          e.profDefaults = back.profDefaults;
+          if (ed === e) ctx.toast((failure && failure.message) || (d && d.error && ctx.errText(d.error)) || T(`读不出预设 ${p} 的值。`, `The values of the profile ${p} could not be read.`), "error");
+        }
+        if (ed === e) renderEditor();
       }
       async function save() {
-        const options = diff();
+        const e = ed;
+        if (!e || e.profLoading || profUnknown()) return;
+        const name = e.name, profile = e.profile, options = diff();
+        const sent = snapshot();
         try {
-          const r = await ctx.call("packs_save_options", { name: ed.name, profile: ed.profile, options });
+          const r = await ctx.call("packs_save_options", { name, profile, options });
           const n = Object.keys(options).length;
-          ed.chosen = options;
-          ed.saved = snapshot();
+          if (ed === e) {
+            // what was sent is what is saved now; a choice made while it was being saved stays a change not saved
+            if (snapshot() === sent) e.chosen = options;
+            e.saved = sent;
+            e.badProfile = null;
+          }
           ctx.toast(r.result && r.result.in_ini
-            ? T(`已保存 ${shortName(ed.name)} 的选项（${n} 项）\n下次启动游戏时生效。`, `Options of ${shortName(ed.name)} saved (${n} set)\nUsed the next time the game starts.`)
-            : T(`已记住 ${shortName(ed.name)} 的选项（${n} 项）\n选用这个光影包时生效。`, `Options of ${shortName(ed.name)} remembered (${n} set)\nUsed when you choose this pack.`), "ok");
+            ? T(`已保存 ${shortName(name)} 的选项（${n} 项）\n下次启动游戏时生效。`, `Options of ${shortName(name)} saved (${n} set)\nUsed the next time the game starts.`)
+            : T(`已记住 ${shortName(name)} 的选项（${n} 项）\n选用这个光影包时生效。`, `Options of ${shortName(name)} remembered (${n} set)\nUsed when you choose this pack.`), "ok");
           load(true);
-        } catch (e) { ctx.toast(e.message, "error"); }
+        } catch (err) { ctx.toast(err.message, "error"); }
       }
       async function saveRaw() {
+        const e = ed;
+        if (!e) return;
         const text = $("#po-raw").value;
         const options = {};
         text.split(/[\s,;]+/).forEach((w) => { const i = w.indexOf("="); if (i > 0 && i + 1 < w.length) options[w.slice(0, i)] = w.slice(i + 1); });
         try {
-          await ctx.call("packs_save_options", { name: ed.name, profile: (ed.data && ed.data.current && ed.data.current.profile) || "", options });
+          await ctx.call("packs_save_options", { name: e.name, profile: (e.data && e.data.current && e.data.current.profile) || "", options });
+          if (ed === e && e.data && e.data.current) e.data.current.options = options; // (the box shows what was saved when the page is drawn again)
           ctx.toast(T("已保存", "Saved"), "ok");
           load(true);
-        } catch (e) { ctx.toast(e.message, "error"); }
+        } catch (err) { ctx.toast(err.message, "error"); }
       }
 
       function optionRow(o) {
@@ -425,7 +460,7 @@
         } else if (!d.info) {
           const cur = d.current || {};
           const raw = Object.entries(cur.options || {}).map(([k, v]) => `${k}=${v}`).join(" ");
-          html += `<div class="callout warn">${icon("i-alert")}<span>${esc((d.error && d.error.message) || "?")}</span></div>
+          html += `<div class="callout warn">${icon("i-alert")}<span>${esc(d.error ? ctx.errText(d.error) : "?")}</span></div>
             <p class="ped-p">${esc(T("读不出这个光影包的选项列表。你仍然可以直接写 shaderpack_options（NAME=VALUE，用空格分开）：", "The pack's list of options could not be read. You can still write shaderpack_options directly (NAME=VALUE, separated by spaces):"))}</p>
             <textarea id="po-raw" class="po-raw mono" spellcheck="false">${esc(raw)}</textarea>
             ${cur.profile ? `<p class="ped-p faint">${esc(T(`预设：${cur.profile}`, `Profile: ${cur.profile}`))}</p>` : ""}
@@ -434,6 +469,7 @@
           html += `<div class="empty">${icon("i-info")}<span>${esc(T("这个光影包没有可以设置的选项（有些光影包是加密或锁定的）。", "This pack exposes no options (some packs are encrypted or locked)."))}</span></div>`;
         } else {
           const info = d.info, n = Object.keys(diff()).length, isDirty = dirty();
+          const unknown = profUnknown() && !ed.profLoading, locked = !!ed.profLoading || unknown; // (see setProfile)
           const profs = info.profiles || [];
           const defName = info.default_profile;
           const profLabel = (p) => lbl(p.label) || p.name;
@@ -445,7 +481,7 @@
               <label class="ped-search">${icon("i-search")}<input type="search" id="ped-search" placeholder="${esc(T(`搜索 ${info.options.length} 个选项`, `Search ${info.options.length} options`))}" value="${esc(ed.search)}" spellcheck="false" autocomplete="off"></label>
               <span class="ped-count${n ? " on" : ""}">${esc(n ? T(`改了 ${n} 项`, `${n} changed`) : T("全部为默认", "All at defaults"))}</span>
               <button type="button" class="btn btn-sm btn-ghost" id="ped-reset"${!n && !ed.profile ? " disabled" : ""}>${icon("i-undo")}<span>${esc(T("恢复光影包默认", "Reset to the pack's defaults"))}</span></button>
-              <button type="button" class="btn btn-sm btn-accent" id="ped-save"${isDirty ? "" : " disabled"}>${icon("i-save")}<span>${esc(isDirty ? T("保存", "Save") : T("已保存", "Saved"))}</span></button>
+              <button type="button" class="btn btn-sm btn-accent" id="ped-save"${isDirty && !locked ? "" : " disabled"}>${icon("i-save")}<span>${esc(isDirty ? T("保存", "Save") : T("已保存", "Saved"))}</span></button>
             </div>
             <div class="ped-notes">
               <div class="note" data-tone="info">${icon("i-info")}<span>${esc(T("标着 Nimby3D 的值是插件为 NIMBY 的尺度自己设的（比如阴影范围、云的高度）；在这里改了就用你选的值。只保存和默认不同的选项。",
@@ -454,8 +490,10 @@
                 `nimby3d.ini names a profile this pack does not have (${ed.badProfile}), so the pack would not open. Save to take it out.`))}</span></div>` : ""}
               ${invalid.length ? `<div class="note" data-tone="warn">${icon("i-alert")}<span>${esc(T(`nimby3d.ini 里这些不是这个光影包的选项或值，保存时会去掉：${invalid.map((k) => k + "=" + ed.chosen[k]).join(" ")}`,
                 `These in nimby3d.ini are not options or values of this pack and are dropped when you save: ${invalid.map((k) => k + "=" + ed.chosen[k]).join(" ")}`))}</span></div>` : ""}
+              ${unknown ? `<div class="note" data-tone="warn">${icon("i-alert")}<span>${esc(T(`读不出预设 ${ed.profile} 自己的值${d.error ? "（" + ctx.errText(d.error) + "）" : ""}，下面显示的不是它的值，所以暂时不能改、也不能保存。请换一个预设，或选“光影包默认”。`,
+                `The profile ${ed.profile}'s own values could not be read${d.error ? " (" + ctx.errText(d.error) + ")" : ""}; what is shown below is not what it sets, so nothing can be changed or saved now. Choose another profile, or the pack's defaults.`))}</span></div>` : ""}
             </div>
-            <div class="ped-body" id="ped-body">${ed.search.trim() ? searchHtml(ed.search.trim()) : screenHtml()}</div>`;
+            <div class="ped-body" id="ped-body"${locked ? " inert" : ""}>${ed.search.trim() ? searchHtml(ed.search.trim()) : screenHtml()}</div>`;
         }
         const focused = document.activeElement && box.contains(document.activeElement) ? document.activeElement.id : null;
         const caret = focused === "ped-search" ? $("#ped-search").selectionStart : null;
@@ -480,7 +518,7 @@
         const cnt = $(".ped-count");
         if (cnt) { cnt.textContent = n ? T(`改了 ${n} 项`, `${n} changed`) : T("全部为默认", "All at defaults"); cnt.classList.toggle("on", !!n); }
         const sv = $("#ped-save");
-        if (sv) { sv.disabled = !isDirty; sv.querySelector("span").textContent = isDirty ? T("保存", "Save") : T("已保存", "Saved"); }
+        if (sv) { sv.disabled = !isDirty || !!ed.profLoading || profUnknown(); sv.querySelector("span").textContent = isDirty ? T("保存", "Save") : T("已保存", "Saved"); }
         const rs = $("#ped-reset");
         if (rs) rs.disabled = !n && !ed.profile;
         root.querySelectorAll(".po-group").forEach((g) => {
@@ -518,8 +556,11 @@
         if (t1.closest("#po-raw-save")) return saveRaw();
         if (t1.closest("#ped-reset")) {
           ed.chosen = {};
+          ed.profSeq = (ed.profSeq || 0) + 1; // (a profile still being read is no longer wanted)
           ed.profile = "";
           ed.profDefaults = null;
+          ed.profLoading = false;
+          ed.known = { profile: "", profDefaults: null };
           renderEditor();
           return;
         }

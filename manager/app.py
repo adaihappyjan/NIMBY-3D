@@ -19,25 +19,96 @@ with "trains." goes to manager/trains.py's TrainsApi (when that module is there)
 """
 from __future__ import annotations
 
-import argparse
-import concurrent.futures
-import contextlib
-import ctypes
-import hmac
-import importlib
-import json
 import os
-import re
-import secrets
-import subprocess
 import sys
-import threading
 import time
 import traceback
-import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-from urllib.parse import unquote, urlsplit
+
+STARTED = False  # the window or the local server is up (set by main)
+
+
+def report_failure(etype, value, tb) -> str | None:
+    """Nimby3D could not start, or its main thread failed. pythonw has no console, so without this nothing at all
+    would be seen: the traceback goes into manager.log in the manager's own folder (%LOCALAPPDATA%\\Nimby3D; the
+    temporary folder when that cannot be written) and a message box says what happened and where the log is, in
+    Chinese when Windows is set to Chinese. Only the standard library, each step on its own: this has to work when
+    the manager's own modules do not load at all. Returns the log's path (None when none could be written).
+    No message box with N3D_NO_SHELL or --headless (tests)."""
+    text = "".join(traceback.format_exception(etype, value, tb))
+    with_box = not os.environ.get("N3D_NO_SHELL") and "--headless" not in sys.argv
+    log = None
+    folders = [os.environ.get("N3D_STATE_DIR") or os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Nimby3D")]
+    try:
+        import tempfile
+        folders.append(tempfile.gettempdir())
+    except Exception:  # noqa: BLE001
+        pass
+    for folder in folders:
+        try:
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, "manager.log")
+            with open(path, "a", encoding="utf-8", errors="replace") as f:
+                f.write(f"\n--- Nimby3D {'stopped' if STARTED else 'could not start'} {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
+                        f"python {sys.version.split()[0]} at {sys.executable}; {' '.join(sys.argv)}\n{text}")
+            log = path
+            break
+        except Exception:  # noqa: BLE001
+            continue
+    try:
+        if sys.stderr is not None and not str(getattr(sys.stderr, "name", "")).endswith("manager.log"):
+            sys.stderr.write(text)
+            sys.stderr.flush()
+    except Exception:  # noqa: BLE001
+        pass
+    if with_box:
+        try:
+            import ctypes
+            zh = (ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF) == 0x04
+            body = failure_text(zh, STARTED, f"{getattr(etype, '__name__', etype)}: {value}", log)
+            ctypes.windll.user32.MessageBoxW(None, body, "Nimby3D", 0x10 | 0x10000)  # MB_ICONERROR | MB_SETFOREGROUND
+        except Exception:  # noqa: BLE001
+            pass
+    return log
+
+
+def failure_text(zh: bool, started: bool, reason: str, log: str | None) -> str:
+    """What the message box says: what happened, the error in a line, where the details are, what to try."""
+    reason = " ".join(str(reason).split())[:600]
+    if zh:
+        return (("Nimby3D 因出错而停止。" if started else "Nimby3D 无法启动。") + f"\n\n{reason}\n\n"
+                + (f"详细信息已写入：\n{log}\n\n" if log else "")
+                + "如果反复出现，请重新下载 ZIP，并完整解压到一个新文件夹后再试。")
+    return (("Nimby3D stopped because of an error." if started else "Nimby3D could not start.") + f"\n\n{reason}\n\n"
+            + (f"The details were written to:\n{log}\n\n" if log else "")
+            + "If this keeps happening, download the ZIP again and extract all of it into a new folder, then try again.")
+
+
+def _excepthook(etype, value, tb) -> None:
+    if issubclass(etype, KeyboardInterrupt):
+        return sys.__excepthook__(etype, value, tb)
+    report_failure(etype, value, tb)
+    os._exit(3)  # (3: "said so already", for Nimby3D.exe, which reports any other early failure itself)
+
+
+if __name__ == "__main__":  # before anything of the manager's own is imported: a failure there is reported too
+    sys.excepthook = _excepthook
+
+import argparse  # noqa: E402
+import concurrent.futures  # noqa: E402
+import contextlib  # noqa: E402
+import ctypes  # noqa: E402
+import hmac  # noqa: E402
+import importlib  # noqa: E402
+import json  # noqa: E402
+import re  # noqa: E402
+import secrets  # noqa: E402
+import subprocess  # noqa: E402
+import threading  # noqa: E402
+import types  # noqa: E402
+import webbrowser  # noqa: E402
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
+from pathlib import Path  # noqa: E402
+from urllib.parse import unquote, urlsplit  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 UI = HERE / "ui"
@@ -141,7 +212,11 @@ def _refusal(code: str, message: str, **params) -> dict:
 
 
 def link_allowed(url: str) -> bool:
-    """One of the page's own destinations, or a page on one of LINK_HOSTS (https, no user name, no other port)."""
+    """One of the page's own destinations, or a page on one of LINK_HOSTS (https, no user name, no other port).
+    Whichever it is, the link is handed to Windows, which puts it into the command line of the browser or of Steam:
+    nothing with a space, a quote, a backslash or a control character in it."""
+    if not isinstance(url, str) or any(c in '"\\' or c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in url):
+        return False
     if any(url == base or url.startswith(base + "/") for base in LINKS):
         return True
     try:
@@ -150,7 +225,7 @@ def link_allowed(url: str) -> bool:
     except ValueError:
         return False
     return (u.scheme == "https" and u.hostname in LINK_HOSTS and port is None and not u.username and not u.password
-            and u.netloc.lower() == u.hostname and not any(c in url for c in "\\\r\n\t "))
+            and u.netloc.lower() == u.hostname)
 
 
 def schema_path() -> Path | None:
@@ -346,7 +421,8 @@ class Api:
         self._lock = threading.Lock()  # one operation on the game folder at a time
         self._op: dict | None = None
         self._watch_thread: threading.Thread | None = None
-        self._watch_stop: threading.Event | None = None
+        self._watch_stop: threading.Event | None = None   # the newest watch's own (each watch has one)
+        self._watch_lock = threading.Lock()                # starting one watch at a time
         self._window = None
         self._dry = dry_shell
         self._progress_last = (None, -1.0, 0.0)
@@ -401,24 +477,29 @@ class Api:
             finally:
                 self._op = None
                 self._lock.release()
+                self._resume_watch()  # (auto-sync that was switched on before there was an install to watch)
                 self._events.push("status_changed")
 
         threading.Thread(target=work, name=f"n3d-{name}", daemon=True).start()
         return {"ok": True, "op": name}
 
     def _watching(self) -> bool:
-        return bool(self._watch_thread and self._watch_thread.is_alive())
+        """This manager's save watch runs and has not been told to stop (one that is finishing its last refresh
+        after being stopped no longer counts: a new one may start beside it)."""
+        t, stop = self._watch_thread, self._watch_stop
+        return bool(t and t.is_alive() and stop is not None and not stop.is_set())
 
     class _SyncLock:
         """The lock the save watch takes for each refresh: shown on the page as the operation "sync"."""
 
-        def __init__(self, api: "Api"):
+        def __init__(self, api: "Api", stop: threading.Event):
             self.api = api
+            self.stop = stop  # this watch's own
 
         def __enter__(self):
-            stop = self.api._watch_stop
+            stop = self.stop
             while not self.api._lock.acquire(timeout=0.5):
-                if stop is not None and stop.is_set():
+                if stop.is_set():
                     raise core.InstallError("watch_stopped", "auto-sync stopped")
             self.api._op = {"name": "sync", "started": time.time()}
             self.api._events.push("op_start", op="sync")
@@ -437,24 +518,40 @@ class Api:
         self._events.push("watch", running=True)
         error = {}
         try:
-            core.watch(game, save=save, stop=stop, log=self._log, lock=Api._SyncLock(self),
+            core.watch(game, save=save, stop=stop, log=self._log, lock=Api._SyncLock(self, stop),
                        on_refresh=lambda r: self._events.push("synced", result=r))
         except core.InstallError as ex:
             if ex.code != "watch_stopped":
                 error = _err(ex)
         except Exception as ex:  # noqa: BLE001
             error = _err(ex)
+        if self._watch_stop is not stop:
+            return  # a newer watch has taken over (another save or game folder was chosen): that one speaks now
         if error:
             self._settings.set("auto_watch", False)
         self._events.push("watch", running=False, **error)
         self._events.push("status_changed")
 
     def _stop_watch(self, wait: float = 3.0) -> None:
-        if self._watch_stop:
-            self._watch_stop.set()
-        t = self._watch_thread
-        if t and t.is_alive() and t is not threading.current_thread():
+        stop, t = self._watch_stop, self._watch_thread
+        if stop:
+            stop.set()
+        if wait > 0 and t and t.is_alive() and t is not threading.current_thread():
             t.join(wait)
+
+    def _resume_watch(self) -> None:
+        """Auto-sync is switched on but no watch runs (the game folder or the save was changed, or there was no
+        install to watch yet): start it when it can start now. When it cannot, the switch stays as the player set it."""
+        if self._settings.get("auto_watch") and not self._watching():
+            with contextlib.suppress(Exception):
+                self.watch_start()
+
+    def _restart_watch(self) -> None:
+        """The watch follows a new game folder or save: the running one is told to stop (not waited for: it may be
+        in the middle of a long refresh) and a new one starts."""
+        if self._watching():
+            self._stop_watch(wait=0.0)
+        self._resume_watch()
 
     def _pick(self, kind: str, initial: str | None = None) -> str | None:
         env = os.environ.get({"folder": "N3D_TEST_PICK_FOLDER", "save": "N3D_TEST_PICK_SAVE", "avatar": "N3D_TEST_PICK_AVATAR"}[kind])
@@ -797,16 +894,22 @@ class Api:
             game = self._game()
         except Exception as ex:  # noqa: BLE001
             return _err(ex)
-        if self._watching():
-            return {"ok": True, "already": True}
-        if not core.Manifest(game).exists:
-            return _refusal("not_installed", "not installed; run install first")
-        other = core.watch_state()
-        if other and int(other.get("pid", 0)) != os.getpid():
-            return _refusal("watch_elsewhere", "another program (pid {pid}) is already syncing the saves", pid=other.get("pid"))
-        self._watch_stop = threading.Event()
-        self._watch_thread = threading.Thread(target=self._watch_loop, args=(game, self._save(), self._watch_stop), name="n3d-watch", daemon=True)
-        self._watch_thread.start()
+        with self._watch_lock:
+            if self._watching():
+                return {"ok": True, "already": True}
+            try:
+                if not core.Manifest(game).check().exists:
+                    return _refusal("not_installed", "not installed; run install first")
+            except Exception as ex:  # noqa: BLE001
+                return _err(ex)
+            other = core.watch_state()
+            if other and int(other.get("pid", 0)) != os.getpid():
+                return _refusal("watch_elsewhere", "another program (pid {pid}) is already syncing the saves", pid=other.get("pid"))
+            # a watch of its own stop signal: one that was stopped and is still finishing a refresh ends by itself
+            stop = threading.Event()
+            thread = threading.Thread(target=self._watch_loop, args=(game, self._save(), stop), name="n3d-watch", daemon=True)
+            self._watch_stop, self._watch_thread = stop, thread
+            thread.start()
         self._settings.set("auto_watch", True)
         return {"ok": True}
 
@@ -835,19 +938,20 @@ class Api:
         if self._op:
             return _refusal("busy", "another operation is running", op=self._op.get("name"))
         old = self._settings.get("game_dir")
-        if self._watching() and os.path.normcase(str(found)) != os.path.normcase(str(old or "")):
-            self._stop_watch()
         self._settings.set("game_dir", str(found))
+        if os.path.normcase(str(found)) != os.path.normcase(str(old or "")):
+            self._restart_watch()  # (auto-sync follows to the new folder, or waits there for an install)
         self._events.push("status_changed")
         return {"ok": True, "dir": str(found)}
 
     def auto_game_folder(self) -> dict:
         if self._op:
             return _refusal("busy", "another operation is running", op=self._op.get("name"))
-        if self._settings.get("game_dir") and self._watching():
-            self._stop_watch()
+        manual = self._settings.get("game_dir")
         self._settings.set("game_dir", None)
         found = core.find_game()
+        if manual:
+            self._restart_watch()
         self._events.push("status_changed")
         return {"ok": True, "found": _jsonable(found)}
 
@@ -859,9 +963,7 @@ class Api:
                 refreshing = self.refresh().get("ok", False)
         except Exception:  # noqa: BLE001 - the choice stands; the page shows the state
             pass
-        if self._watching():  # follow the new choice
-            self._stop_watch()
-            self.watch_start()
+        self._restart_watch()  # follow the new choice
         self._events.push("status_changed")
         return {"ok": True, "save": self._settings.get("save"), "refreshing": refreshing}
 
@@ -960,18 +1062,19 @@ class Api:
                     clean.append((label, pattern))
         if not any(p == "*.*" for _, p in clean):
             clean.append(("All files", "*.*"))
-        title = str(title or "")
+        title = re.sub(r"[\x00-\x1f\x7f]+", " ", str(title or ""))[:200]
         try:
+            import dialogs
+            name = dialogs.safe_file_name(name)  # (what the page proposes is only a name, and one Windows takes)
             if self._mode == "window" and self._window is not None:
                 import webview
                 kind = webview.FileDialog.SAVE if save else webview.FileDialog.OPEN
-                res = self._window.create_file_dialog(kind, directory="", save_filename=str(name or ""),
+                res = self._window.create_file_dialog(kind, directory="", save_filename=name,
                                                       file_types=tuple(f"{label} ({pattern})" for label, pattern in clean))
                 if not res:
                     return {"ok": True, "path": None}
                 return {"ok": True, "path": res[0] if isinstance(res, (list, tuple)) else str(res)}
-            import dialogs
-            path = dialogs.save_file(title, clean, str(name or "")) if save else dialogs.open_file(title, clean, None)
+            path = dialogs.save_file(title, clean, name) if save else dialogs.open_file(title, clean, None)
             return {"ok": True, "path": path or None}
         except Exception as ex:  # noqa: BLE001
             return _err(ex)
@@ -1121,8 +1224,17 @@ class Api:
         except packs.PackError as ex:
             if ex.code not in ("packinfo_missing", "packinfo_failed"):
                 return _err(ex)
-            if profile:
-                return _refusal("bad_profile", "a profile can only be chosen with the pack reader (n3d_packinfo.exe): {error}", error=str(ex))
+            # no pack reader, so a profile cannot be checked against the pack. The one already kept for this pack may
+            # stay (the page sends it back with the options); another one is refused, with a code of its own
+            try:
+                game = self._game_or_none()
+                ini = nini.IniText.load(game / nini.INI_NAME) if game is not None else nini.IniText()
+                kept = packs.options_of(ini, name, self._memory(), packs.scan(sizes=False))["profile"]
+            except Exception as ex2:  # noqa: BLE001
+                return _err(ex2)
+            if profile and profile != kept:
+                return _refusal("profile_unchecked", "the profile {name} was not saved: without the pack reader (n3d_packinfo.exe) "
+                                "it cannot be checked against the pack ({error})", name=profile, error=str(ex))
         except Exception as ex:  # noqa: BLE001
             return _err(ex)
         else:
@@ -1231,8 +1343,12 @@ class Api:
         except Exception as ex:  # noqa: BLE001 - the page shows it
             code = getattr(ex, "code", None)
             traceback.print_exc()
-            return {"ok": False, "error": code if isinstance(code, str) and code else "page_error", "message": str(ex) or type(ex).__name__,
-                    "params": {"message": str(ex) or type(ex).__name__}}
+            reply = {"ok": False, "error": code if isinstance(code, str) and code else "page_error", "message": str(ex) or type(ex).__name__,
+                     "params": {"message": str(ex) or type(ex).__name__}}
+            zh = getattr(ex, "zh", None)  # the train editor's errors carry their Chinese text (TrainsError.zh)
+            if isinstance(zh, str) and zh:
+                reply["message_zh"] = zh
+            return reply
 
 
 PUBLIC = tuple(n for n in dir(Api) if not n.startswith("_") and callable(getattr(Api, n)))
@@ -1258,10 +1374,11 @@ def static_file(url_path: str) -> Path | None:
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, api: Api, token: str, port: int = 0):
+    def __init__(self, api: Api, token: str, port: int = 0, static_only: bool = False):
         super().__init__(("127.0.0.1", port), Handler)
         self.api = api
         self.token = token
+        self.static_only = static_only  # the window's server: the page's files, no calls (those go through pywebview)
         self.last_seen = time.time()
 
 
@@ -1291,14 +1408,21 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    @staticmethod
+    def _dumps(obj) -> bytes:
+        try:
+            return json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError:  # half a character (bytes of a file or of a name that are not text): escaped instead
+            return json.dumps(obj, ensure_ascii=True).encode("ascii")
+
     def _json(self, code: int, obj) -> None:
-        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+        self._send(code, self._dumps(obj), "application/json; charset=utf-8")
 
     def _refuse(self, code: int, obj) -> None:
         """An answer before the request's body was read: the connection is closed after it (a browser reuses its
         connections, across its tabs too: what is left of the body would be read as the next request)."""
         self.close_connection = True
-        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", {"Connection": "close"})
+        self._send(code, self._dumps(obj), "application/json; charset=utf-8", {"Connection": "close"})
 
     def do_GET(self):
         self.server.last_seen = time.time()
@@ -1318,13 +1442,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.server.last_seen = time.time()
-        if not self._host_ok():
+        if not self._host_ok() or self.server.static_only:
             return self._refuse(403, {"ok": False, "error": "forbidden"})
         origin = self.headers.get("Origin")
         port = self.server.server_address[1]
         if origin and origin not in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
             return self._refuse(403, {"ok": False, "error": "forbidden"})
-        if not hmac.compare_digest(self.headers.get("X-Nimby3D-Token", ""), self.server.token):
+        sent = self.headers.get("X-Nimby3D-Token", "").encode("utf-8", "replace")  # (as bytes: any character compares)
+        if not self.server.token or not hmac.compare_digest(sent, self.server.token.encode("utf-8")):
             return self._refuse(401, {"ok": False, "error": "token"})
         path = urlsplit(self.path).path
         name = path[len("/api/"):] if path.startswith("/api/") else ""
@@ -1334,6 +1459,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
+            length = -1
+        if length < 0:  # (a negative length would be read as "until the connection ends")
             return self._refuse(400, {"ok": False, "error": "bad_request"})
         if length > (MAX_PAGE_BODY if page else MAX_BODY):
             left = length if length <= MAX_PAGE_BODY else 0  # (read what was sent, so the caller sees the answer)
@@ -1353,12 +1480,14 @@ class Handler(BaseHTTPRequestHandler):
             args = args or []
             if not isinstance(args, list):
                 raise ValueError("args")
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, RecursionError):  # (RecursionError: brackets nested thousands deep)
             return self._json(400, {"ok": False, "error": "bad_request"})
         try:
             result = getattr(self.server.api, name)(*args)
         except TypeError as ex:
             return self._json(400, {"ok": False, "error": "bad_request", "message": str(ex)})
+        except Exception as ex:  # noqa: BLE001 - an answer the page can show, not a dropped connection
+            return self._json(500, _err(ex))
         self._json(200, result)
 
 
@@ -1375,14 +1504,208 @@ def open_browser(url: str) -> str:
     return "browser"
 
 
-def serve(api: Api, port: int = 0) -> tuple[Server, str]:
+def serve(api: Api, port: int = 0, static_only: bool = False) -> tuple[Server, str]:
     token = secrets.token_urlsafe(24)
-    server = Server(api, token, port)
+    server = Server(api, token, port, static_only)
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.5}, name="n3d-http", daemon=True).start()
     return server, token
 
 
 # ---------------------------------------------------------------- the window
+
+def _detached(fn, name: str):
+    """`fn` as a function object that leads nowhere else. pywebview resolves the name a page calls with getattr, dots
+    included, so whatever attributes alone reach from a function, a page reaches: this one's __globals__ and
+    __builtins__ are empty dictionaries of its own (not this module's namespace), and `fn` itself sits in a closure
+    cell, which attributes alone do not open."""
+    def call(*args):
+        return fn(*args)
+    return types.FunctionType(call.__code__, {"__builtins__": {}}, name, None, call.__closure__)
+
+
+class WindowGuard:
+    """Window mode: the window stays on the manager's own page, and the page's calls are for that page alone.
+
+    pywebview hands its js_api object to whatever page is loaded in the window, again after every navigation, and
+    resolves a called name with plain getattr, dots included. Given the Api itself, any page that got into the window
+    (a file dropped on it, a link followed) could call all of it, private parts too ("_window.gui.os.system" leads
+    from the Api to the operating system). So:
+      - the page comes from the manager's own local server (`origin`: no path of the package is part of an address),
+        and pywebview gets `js_api` instead of the Api: an object whose only attributes are the public calls, and
+        only while the page shown is the manager's own. For any other page it has none: no name is handed out and
+        nothing resolves;
+      - a navigation of the window to anything else is cancelled before it starts (the WebView2 control's
+        NavigationStarting event; pywebview 6.2.1 has no setting or event for it, so the control is taken from
+        webview.platforms.winforms. Should that fail, the other two still hold). WebView2 reports a cancelled
+        navigation as completed (failed), and pywebview answers every completed navigation by putting its bridge
+        into the page shown: into the manager's own page a second time, after which the calls that page is waiting
+        for (its long poll for events) are never answered. So pywebview's handler of NavigationCompleted is called
+        through this class, which leaves out the navigations it cancelled; where that cannot be arranged the page is
+        loaded again after a cancelled navigation instead;
+      - should another page be shown all the same, the window is sent back to the manager's page once it has loaded.
+    """
+
+    def __init__(self, api: Api, origin: str):
+        self.api = api
+        self.origin = origin.rstrip("/")
+        self.window = None
+        self.hooked = False        # navigations away are cancelled before they start
+        self.filtering = False     # ... and pywebview is not told about them
+        self.refused = 0           # calls and navigations refused so far
+        self._cancelled: set = set()   # the cancelled navigations' ids, until WebView2 reports them completed
+        self._completed = None         # pywebview's own handler of NavigationCompleted
+        self._seen_own = False
+        self._backs = 0
+        self._last_back = 0.0
+        self._lock = threading.Lock()
+        self.js_api = self._gate()
+
+    def own(self, url) -> bool:
+        url = "" if url is None else str(url)
+        return url == self.origin or url.startswith(self.origin + "/")
+
+    def shown(self) -> str | None:
+        """The address of the page in the window now, without waiting (pywebview's own get_current_url waits for a
+        page that is still loading: a call made by the page before it would be judged by the page after it)."""
+        w = self.window
+        try:
+            url = w.gui.get_current_url(w.uid)
+        except Exception:  # noqa: BLE001 - no window yet
+            return None
+        return None if url is None else str(url)
+
+    def on_own_page(self) -> bool:
+        return self.own(self.shown())
+
+    def _note(self, what: str) -> None:
+        self.refused += 1
+        with contextlib.suppress(Exception):
+            print(f"[window] {what}", file=sys.stderr, flush=True)
+
+    def _gate(self):
+        guard = self
+        calls = {name: _detached(getattr(self.api, name), name) for name in PUBLIC}
+
+        class Gate:
+            """js_api for pywebview: see WindowGuard. Nothing is kept on the object itself."""
+            __slots__ = ()
+
+            def __dir__(self):
+                return sorted(calls) if guard.on_own_page() else []
+
+            def __getattribute__(self, name):
+                if type(name) is str and name in calls:
+                    if guard.on_own_page():
+                        return calls[name]
+                    guard._note(f"{name} asked for by a page that is not Nimby3D's ({guard.shown()}): refused")
+                    guard.back()
+                raise AttributeError(name)
+
+        return Gate()
+
+    def _no_dotted_names(self, table: dict) -> dict:
+        """pywebview looks a called name up in the window's table of extra functions (Window._functions) before it
+        asks js_api, and follows a dotted name from js_api attribute by attribute: from a call's function object that
+        leads on into Python's own types ("hello.__code__.co_consts.__class__.__base__.__subclasses__"). The table is
+        replaced by one that answers every dotted name itself, with a refusal: only plain names get to the gate."""
+        guard = self
+
+        def refuse(*args):
+            guard._note("a dotted name asked for by the page: refused")
+            raise PermissionError("not a call")
+
+        class Table(dict):
+            def get(self, name, default=None):
+                if isinstance(name, str) and "." in name:
+                    return refuse
+                return super().get(name, default)
+
+        return Table(table)
+
+    def attach(self, window) -> None:
+        self.window = window
+        with contextlib.suppress(Exception):  # (another pywebview without that table: the gate alone holds then)
+            if isinstance(window._functions, dict):
+                window._functions = self._no_dotted_names(window._functions)
+        window.events.loaded += self._loaded
+        window.events.before_show += self._hook  # (set on the window's own thread, once its WebView2 control exists)
+
+    def _hook(self) -> None:
+        try:
+            from webview.platforms.winforms import BrowserView
+            browser = BrowserView.instances[self.window.uid].browser
+            control = browser.webview
+            control.NavigationStarting += self._navigation_starting
+            self.hooked = True
+        except Exception:  # noqa: BLE001 - another pywebview: the gate and _loaded remain
+            traceback.print_exc()
+            return
+        try:
+            theirs = browser.on_navigation_completed
+            control.NavigationCompleted -= theirs  # (raises when that is not the handler pywebview registered)
+            self._completed = theirs
+            control.NavigationCompleted += self._navigation_completed
+            self.filtering = True
+        except Exception:  # noqa: BLE001 - then a cancelled navigation is followed by loading the page again
+            if self._completed is not None:  # (taken off but ours not put on: pywebview's goes back as it was)
+                with contextlib.suppress(Exception):
+                    control.NavigationCompleted += self._completed
+            traceback.print_exc()
+
+    def _navigation_starting(self, sender, args) -> None:
+        try:
+            url = str(args.Uri)
+            if not self.own(url) and url != "about:blank":
+                args.Cancel = True
+                self._note(f"navigation to {url[:200]} cancelled: the window shows Nimby3D's own page only")
+                if self.filtering:
+                    self._cancelled.add(int(args.NavigationId))
+                else:
+                    self.back(after=0.5)  # (pywebview has put its bridge into the page again by then: a fresh page)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+
+    def _navigation_completed(self, sender, args) -> None:
+        """In pywebview's place: its own handler for every navigation but the ones cancelled here."""
+        try:
+            nav = int(args.NavigationId)
+            if nav in self._cancelled:
+                self._cancelled.discard(nav)
+                return
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        self._completed(sender, args)
+
+    def _loaded(self) -> None:
+        url = self.shown()
+        if self.own(url):
+            self._seen_own = True
+        elif url and (url != "about:blank" or self._seen_own):
+            self._note(f"the window shows {url[:200]}: back to Nimby3D's own page")
+            self.back()
+
+    def back(self, after: float = 0.0) -> None:
+        """Load the manager's page again (at most once a second, and never on the caller's thread). Under an address
+        it has not had yet: given the address the window already shows, the WebView2 control loads nothing, and
+        pywebview then waits for a page that never comes (the answers to the page's calls wait with it)."""
+        now = time.monotonic()
+        with self._lock:
+            if now - self._last_back < 1.0:
+                return
+            self._last_back = now
+            self._backs += 1
+            url = f"{self.origin}/?again={self._backs}"
+
+        def go():
+            try:
+                if after > 0:
+                    time.sleep(after)
+                self.window.load_url(url)
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+
+        threading.Thread(target=go, name="n3d-window-back", daemon=True).start()
+
 
 def run_window(api: Api, theme: str) -> bool:
     """The page in a pywebview window. False when pywebview or WebView2 is missing (then the browser takes over)."""
@@ -1395,12 +1718,20 @@ def run_window(api: Api, theme: str) -> bool:
     except Exception:  # noqa: BLE001
         return False
     light = theme == "light" or (theme == "system" and system_light())
+    server = None
     try:
         with contextlib.suppress(Exception):  # the taskbar groups the window as Nimby3D, with its icon (not Python's)
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("adaihappyjan.Nimby3D")
-        window = webview.create_window("Nimby3D", url=str(UI / "index.html"), js_api=api, width=1100, height=720,
+        with contextlib.suppress(Exception):  # a link that asks for a new window is not handed to the browser either
+            webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
+        # the page's files from the manager's own server (no calls there), not from a file path handed to pywebview:
+        # that one cuts a path at "#" and serves the folder without the page's Content-Security-Policy
+        server, _ = serve(api, static_only=True)
+        guard = WindowGuard(api, f"http://127.0.0.1:{server.server_address[1]}")
+        window = webview.create_window("Nimby3D", url=guard.origin + "/", js_api=guard.js_api, width=1100, height=720,
                                        min_size=(900, 600), background_color="#f4f6fb" if light else "#0b0f17")
         api._window = window
+        guard.attach(window)
         icon = UI / "assets" / "nimby3d.ico"
         webview.start(gui="edgechromium", private_mode=True, debug=bool(os.environ.get("N3D_DEBUG")),
                       icon=str(icon) if icon.is_file() else None)
@@ -1409,6 +1740,11 @@ def run_window(api: Api, theme: str) -> bool:
         traceback.print_exc()
         api._window = None
         return False
+    finally:
+        if server is not None:
+            with contextlib.suppress(Exception):
+                server.shutdown()
+                server.server_close()
 
 
 # ---------------------------------------------------------------- one at a time
@@ -1500,6 +1836,8 @@ def main() -> int:
         if mode == "window":
             mode = api._mode = "browser"
         server, token = serve(api, args.port)
+        global STARTED
+        STARTED = True
         port = server.server_address[1]
         url = f"http://127.0.0.1:{port}/#t={token}"
         if mode == "headless":

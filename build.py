@@ -42,7 +42,7 @@ def main():
     subprocess.run([OUT / "dump_settings.exe", OUT / "settings_schema.json"], check=True)
 
     if args.test:
-        for name in ("test_identity", "test_ambient_models", "test_candidate_shaders"):
+        for name in ("test_identity", "test_rollingstock", "test_ambient_models", "test_candidate_shaders"):
             compile_cpp(name + ".exe", f"tests/{name}.cpp", *objects)
             inputs = [ROOT / "manager/payload/ambient_vehicles"] if name == "test_ambient_models" else []
             subprocess.run([OUT / (name + ".exe"), *inputs], cwd=OUT, check=True)

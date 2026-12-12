@@ -147,12 +147,21 @@ def check_folder(path: Path) -> None:
 
 # ---------------------------------------------------------------- import and remove
 
+_DEVICE_NAME = re.compile(r"^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$", re.IGNORECASE)
+
+
 def _child(folder: Path, name: str) -> Path:
-    """A pack's path in the folder, for a plain name only (no folders, nothing outside it)."""
-    if not name or name in (".", "..") or any(c in name for c in '\\/:*?"<>|') or name != name.strip():
-        raise PackError("bad_pack", "not a pack name: {name}", name=str(name))
-    p = folder / name
-    if p.parent != folder:
+    """A pack's path in the folder, for a plain name only: no folders, nothing outside it, and nothing Windows reads as
+    another name (it drops the dots and spaces at a name's end, so "..." and ". ." are the folder itself or the one
+    above it; NUL, CON and their kind are devices). What Windows makes of the path is asked as well."""
+    bad = (not isinstance(name, str) or not name or any(c in '\\/:*?"<>|' or ord(c) < 32 for c in name)
+           or name != name.strip() or name.endswith(".") or bool(_DEVICE_NAME.match(name)))
+    p = None
+    if not bad:
+        p = folder / name
+        plain = os.path.join(os.path.abspath(str(folder)), name)
+        bad = p.parent != folder or os.path.normcase(os.path.abspath(str(p))) != os.path.normcase(plain)
+    if bad:
         raise PackError("bad_pack", "not a pack name: {name}", name=str(name))
     return p
 
@@ -194,6 +203,23 @@ def recycle(path: Path) -> None:
         raise PackError("recycle_failed", "{name} is still there after moving it to the Recycle Bin", name=Path(path).name)
 
 
+MAX_PACK_BYTES, MAX_PACK_FILES = 4 << 30, 20000  # (the largest packs are a few hundred MB and a few thousand files)
+
+
+class _Limit:
+    """Counts what an import copies and stops it past MAX_PACK_BYTES or MAX_PACK_FILES."""
+
+    def __init__(self, name: str):
+        self.name, self.size, self.files = name, 0, 0
+
+    def add(self, size: int) -> None:
+        self.size += size
+        self.files += 1
+        if self.size > MAX_PACK_BYTES or self.files > MAX_PACK_FILES:
+            raise PackError("pack_too_big", "{name} is too large to be a shader pack (more than {gb} GB or {files} files)",
+                            name=self.name, gb=MAX_PACK_BYTES >> 30, files=MAX_PACK_FILES)
+
+
 def import_pack(src, folder: Path | None = None, replace: bool = False, recycler=None) -> dict:
     """Copy a pack (.zip or folder) into the shader packs folder (made when missing). A name already there is
     refused, or with `replace` the one there goes to the Recycle Bin first."""
@@ -208,22 +234,38 @@ def import_pack(src, folder: Path | None = None, replace: bool = False, recycler
     else:
         raise PackError("not_a_pack", "{name} is not a shader pack (a .zip file or a folder)", name=src.name)
     with contextlib.suppress(OSError):
-        if folder.exists() and src.resolve().parent == folder.resolve():
+        here, there = src.resolve(), folder.resolve()
+        if folder.exists() and here.parent == there:
             raise PackError("already_there", "{name} is already in the shader packs folder", name=src.name)
+        if here == there or here in there.parents:  # (copying it would copy the copy, without end)
+            raise PackError("holds_packs_folder", "{name} is not a pack: the shader packs folder itself is inside it", name=src.name or str(src))
     folder.mkdir(parents=True, exist_ok=True)
     dst = _child(folder, src.name)
-    if os.path.lexists(dst):
-        if not replace:
-            raise PackError("pack_exists", "a pack named {name} is already there", name=src.name)
-        (recycler or recycle)(dst)
+    there_already = os.path.lexists(dst)
+    if there_already and not replace:
+        raise PackError("pack_exists", "a pack named {name} is already there", name=src.name)
+    limit = _Limit(src.name)
+    if src.is_dir():  # (before anything is copied; the copy counts again: a folder can change, or lead back into itself)
+        for root, dirs, files in os.walk(src):
+            for f in files:
+                with contextlib.suppress(OSError):
+                    limit.add(os.stat(os.path.join(root, f)).st_size)
+        limit = _Limit(src.name)
     tmp = folder / f".{src.name}.nimby3d-new"
     if os.path.lexists(tmp):
         shutil.rmtree(tmp) if tmp.is_dir() else tmp.unlink()
+
+    def copy(a, b):
+        limit.add(os.stat(a).st_size)
+        return shutil.copy2(a, b)
+
     try:
         if src.is_dir():
-            shutil.copytree(src, tmp)
+            shutil.copytree(src, tmp, copy_function=copy)
         else:
-            shutil.copy2(src, tmp)
+            copy(src, tmp)
+        if there_already:  # only now that the new one is whole: a copy that fails leaves the old pack where it is
+            (recycler or recycle)(dst)
         os.replace(tmp, dst)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -255,18 +297,17 @@ def parse_options(text: str | None) -> dict:
 
 
 def format_options(options: dict) -> str:
-    for k, v in options.items():
-        if not OPTION_NAME.match(str(k)):
-            raise PackError("bad_option", "not an option name: {name}", name=str(k))
-        if not OPTION_VALUE.match(str(v)):
-            raise PackError("bad_option", "not a value for {name}: {value}", name=str(k), value=str(v))
+    """NAME=VALUE NAME=VALUE ... Every bad_option carries {options}: what was refused, as the page words it."""
+    bad = [f"{k}={v}" for k, v in options.items() if not OPTION_NAME.match(str(k)) or not OPTION_VALUE.match(str(v))]
+    if bad:
+        raise PackError("bad_option", "the pack does not take {options}", options=", ".join(bad[:8]))
     return " ".join(f"{k}={v}" for k, v in sorted(options.items(), key=lambda kv: kv[0].lower()))
 
 
 def check_profile(profile) -> str:
     profile = "" if profile is None else str(profile).strip()
-    if not PROFILE_NAME.match(profile):
-        raise PackError("bad_option", "not a profile name: {name}", name=profile)
+    if not PROFILE_NAME.match(profile):  # (no pack has a profile of such a name: the same refusal as check_against's)
+        raise PackError("bad_profile", "the pack has no profile {name}", name=profile)
     return profile
 
 
@@ -438,7 +479,7 @@ def save_options(ini: nini.IniText, name: str, profile, options: dict, memory: M
     name = _pack_name(packs, name)
     profile = check_profile(profile)
     if not isinstance(options, dict):
-        raise PackError("bad_option", "options must be NAME -> VALUE")
+        raise PackError("bad_request", "{message}", message="options must be NAME -> VALUE")
     text = format_options({str(k): str(v) for k, v in options.items()})
     memory.put(name, profile, text)
     cur = selection(ini, packs)

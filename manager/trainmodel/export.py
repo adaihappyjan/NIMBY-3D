@@ -11,12 +11,20 @@ import json
 import re
 import struct
 
-from .gov import encode
+from .gov import encode, decode, bake_stats, GovError
 from .parts import Ctx
 from . import carbody, hood
 
 GENERATOR = "nimby3d-trainmodel"
 GENERATOR_VERSION = 1
+
+# What the add-on takes of a model a manifest names (src/vehicle_models.h, the limits at its top)
+MAX_UNIT_ID = 256                       # bytes of a unit's id (kModelIdBytes; rollingstock.h keeps none longer)
+LENGTH_LEAST, LENGTH_MOST = 0.1, 1000.0  # a model's length_m (kModelLengthLeast, kModelLengthMost)
+REACH_LENGTHS = 2.0                     # how many times its length_m a model may reach from its middle, along its length
+TOO_FAR = "the model reaches more than 2 times its length_m from its middle"
+NO_LENGTH = "a length_m that is no vehicle's"
+LONG_ID = "a unit id longer than 256 bytes"
 
 
 def build_model(spec: dict, lod: int) -> Ctx:
@@ -34,6 +42,11 @@ def build_model(spec: dict, lod: int) -> Ctx:
         hood.build(c)
     else:
         raise ValueError(f"unknown body style {style}")
+    # a surface too small to make a triangle leaves vertices without one: the add-on's reader refuses
+    # a primitive like that (and so the whole model), so it is left out
+    for p in c.m.parts:
+        for mat in [k for k, prim in p["primitives"].items() if not prim["indices"]]:
+            del p["primitives"][mat]
     return c
 
 
@@ -149,7 +162,8 @@ def plain_name(f: str) -> bool:
         return False
     if ".." in f:
         return False
-    base = f.split(".", 1)[0].rstrip(" ").upper()
+    # (upper case as the add-on makes it: the letters a to z only)
+    base = "".join(ch.upper() if "a" <= ch <= "z" else ch for ch in f.split(".", 1)[0].rstrip(" "))
     if base in _RESERVED or (len(base) >= 4 and base[:3] in ("COM", "LPT") and base[3:] in ("¹", "²", "³")):
         return False
     return True
@@ -198,3 +212,36 @@ def generate(spec: dict, glb: bool = False, stem: str | None = None) -> dict:
              "dimension_source": meta.get("dimension_source", "mod.txt length and width; height and details from the spec"),
              "variants": variants}
     return {"files": files, "entry": entry, "stats": stats, "stem": stem}
+
+
+def level_refusal(data: bytes, length_m) -> str | None:
+    """Why the add-on would not use this level of a model length_m long, None when it would: the reason
+    of its reader (gov.decode, the port of it), that the model reaches further along its length than
+    the add-on lets one (VehicleLibrary::read_mod), or that there is nothing to draw ("a level of
+    detail is missing" there)."""
+    try:
+        st = bake_stats(decode(data))
+    except GovError as ex:
+        return str(ex)
+    if st["reach_x"] > REACH_LENGTHS * float(length_m):
+        return TOO_FAR
+    if st["vertices"] == 0:
+        return "a level of detail is missing"
+    return None
+
+
+def addon_refusals(out: dict) -> list:
+    """Why the add-on would not use what generate() made: [(lod, the reason)], empty when it would
+    (lod None: what is wrong with the model's entry itself, whatever its levels)."""
+    entry = out["entry"]
+    bad = []
+    if len(str(entry["unit_id"]).encode("utf-8", errors="replace")) > MAX_UNIT_ID:
+        bad.append((None, LONG_ID))     # (the add-on passes such an entry over without a word)
+    length = float(entry["length_m"])
+    if not LENGTH_LEAST <= length <= LENGTH_MOST:
+        return bad + [(None, NO_LENGTH)]
+    for v in entry["variants"]:
+        why = level_refusal(out["files"][v["native_mesh"]], length)
+        if why:
+            bad.append((v["lod"], why))
+    return bad

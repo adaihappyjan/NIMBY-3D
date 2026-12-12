@@ -794,6 +794,7 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .ped-count.on { color: var(--accent); font-weight: 650; }
 .ped-notes { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
 .ped-body { display: flex; flex-direction: column; gap: 8px; }
+.ped-body[inert] { opacity: .55; } /* a profile's values are being read (or could not be): nothing to change yet */
 .ped-p { margin: 10px 0 6px; font-size: 13px; color: var(--text-2); }
 .ped-foot { display: flex; justify-content: flex-end; margin-top: 10px; }
 .po-raw { width: 100%; min-height: 90px; padding: 10px 12px; resize: vertical; font-size: 12.5px; }

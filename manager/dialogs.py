@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 from ctypes import wintypes
 
 _comdlg = ctypes.WinDLL("comdlg32")
@@ -63,11 +64,31 @@ def open_file(title: str, filters: list[tuple[str, str]], initial_dir: str | Non
     return buf.value if _comdlg.GetOpenFileNameW(ctypes.byref(ofn)) else None
 
 
+_NOT_IN_NAMES = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
+_DEVICE_NAME = re.compile(r"^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$", re.IGNORECASE)
+
+
+def safe_file_name(name) -> str:
+    """The name a save dialog opens with, from whatever a page proposed: its last part only (no folders), each
+    character Windows does not take in a name replaced by "_", no dots or spaces at its end, not a device's name, at
+    most 150 characters (the extension kept). "" when nothing usable is left: the dialog then opens without a name.
+    (A name Windows does not take makes the dialog fail before it is shown, which looks like "cancelled".)"""
+    text = re.split(r"[\\/]", str(name or ""))[-1]
+    text = _NOT_IN_NAMES.sub("_", text).strip().rstrip(". ")
+    if len(text) > 150:
+        stem, ext = os.path.splitext(text)
+        text = stem[:150 - len(ext)] + ext if 0 < len(ext) <= 16 else text[:150]
+        text = text.rstrip(". ")
+    if not text.strip("._ ") or _DEVICE_NAME.match(text):
+        return ""
+    return text
+
+
 def save_file(title: str, filters: list[tuple[str, str]], name: str = "", initial_dir: str | None = None) -> str | None:
     """A save dialog (asks before replacing a file). The first filter's first extension is added when none is typed."""
     spec = "".join(f"{label} ({pattern})\0{pattern}\0" for label, pattern in filters) + "\0"
     filt = ctypes.create_unicode_buffer(spec, len(spec) + 1)
-    buf = ctypes.create_unicode_buffer(os.path.basename(name or "")[:4000], 4096)
+    buf = ctypes.create_unicode_buffer(safe_file_name(name), 4096)
     ext = ""
     if filters:
         first = filters[0][1].split(";")[0]
@@ -87,7 +108,12 @@ def save_file(title: str, filters: list[tuple[str, str]], name: str = "", initia
         ofn.lpstrInitialDir = initial_dir
     # OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY | OFN_EXPLORER
     ofn.Flags = 0x2 | 0x800 | 0x8 | 0x4 | 0x80000
-    return buf.value if _comdlg.GetSaveFileNameW(ctypes.byref(ofn)) else None
+    if _comdlg.GetSaveFileNameW(ctypes.byref(ofn)):
+        return buf.value
+    if _comdlg.CommDlgExtendedError() == 0x3002 and buf.value:  # FNERR_INVALIDFILENAME: not shown at all; once more without a name
+        buf.value = ""
+        return buf.value if _comdlg.GetSaveFileNameW(ctypes.byref(ofn)) else None
+    return None
 
 
 def pick_folder(title: str, initial_dir: str | None = None) -> str | None:

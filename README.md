@@ -8,7 +8,7 @@
 
 <br>
 
-<a href="https://github.com/adaihappyjan/NIMBY-3D/releases/latest/download/Nimby3D-0.1.0-win64.zip"><img src="https://img.shields.io/badge/Download-Nimby3D%200.1.0%20for%20Windows-2EE6C8?style=for-the-badge&labelColor=0B1220" alt="Download Nimby3D 0.1.0 for Windows" height="40"></a>
+<a href="https://github.com/adaihappyjan/NIMBY-3D/releases/latest/download/Nimby3D-0.1.1-win64.zip"><img src="https://img.shields.io/badge/Download-Nimby3D%200.1.1%20for%20Windows-2EE6C8?style=for-the-badge&labelColor=0B1220" alt="Download Nimby3D 0.1.1 for Windows" height="40"></a>
 
 <a href="https://store.steampowered.com/app/1134710/NIMBY_Rails/"><img src="https://img.shields.io/badge/NIMBY%20Rails-Steam-1b2838?style=flat-square&logo=steam&logoColor=white" alt="NIMBY Rails on Steam"></a>
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20(64--bit)-3A9BFF?style=flat-square" alt="Windows 10 or 11, 64-bit">
@@ -119,7 +119,7 @@ Make 3D models for your own train mods, step by step, or import a model made in 
 
 ## Quick start
 
-**1.** [Download **Nimby3D-0.1.0-win64.zip**](https://github.com/adaihappyjan/NIMBY-3D/releases/latest/download/Nimby3D-0.1.0-win64.zip).
+**1.** [Download **Nimby3D-0.1.1-win64.zip**](https://github.com/adaihappyjan/NIMBY-3D/releases/latest/download/Nimby3D-0.1.1-win64.zip).
 
 **2.** Right-click the ZIP → **Extract All…**
 

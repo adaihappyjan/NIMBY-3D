@@ -31,6 +31,10 @@
       "err.bad_setting": "{key} 不是 nimby3d.ini 里的设置。", "err.bad_value": "{key}：{value} 不是一个数。", "err.bad_file": "不是插件的文件：{name}",
       "err.no_train_editor": "没有安装列车编辑器。", "err.train_editor_broken": "列车编辑器无法载入：{error}", "err.no_such_call": "没有这个调用：{name}",
       "err.bad_request": "请求无效：{message}",
+      "err.bad_log": "没有这个日志：{name}", "err.bad_pref": "无法保存这项偏好设置：{key}", "err.bad_key": "不是有效的 nimby3d.ini 键名：{key}", "err.watch_stopped": "自动同步已停止。",
+      "err.record_unreadable": "游戏文件夹里的安装记录（{name}）无法读取，所以什么都没有改动。请再试一次；如果这个文件已经损坏，请自己把它删掉（之后 Nimby3D 就不再知道哪些文件是它放进去的）。",
+      "err.holds_packs_folder": "{name} 不是光影包：光影包文件夹本身就在它里面。", "err.pack_too_big": "{name} 太大，不会是光影包（超过 {gb} GB 或 {files} 个文件）。",
+      "err.profile_unchecked": "预设 {name} 没有保存：读取光影包的工具（n3d_packinfo.exe）用不了，无法核对这个光影包有没有这个预设（{error}）。",
       "guide.toc": "本页内容", "guide.title": "使用教程", "guide.lead": "从一键安装到游戏里的每个按键：使用 Nimby3D 需要知道的都在这里。", "guide.or": "或",
       "about.title": "关于作者", "about.lead": "一个想在游戏窗口里看到自己线路 3D 样子的小愿望。", "about.alt": "adaihappyjan 的头像",
       "about.callme": "叫我阿达就好啦！", "about.hello": "各位玩 NIMBY Rails 的大家好呀～",
@@ -48,7 +52,7 @@
       "err.already_running": "NIMBY Rails 已经在运行。", "err.bad_link": "这个链接不能打开。", "log.launched": "正在启动 NIMBY Rails",
       "hero.no_game.steam": "Nimby3D 需要 Steam 上的 NIMBY Rails。在 Steam 安装游戏后点“重新检测”；如果游戏装在 Steam 没有列出的文件夹里，就选择那个文件夹。",
       "pill.no_game": "未找到游戏", "pill.not_installed": "未安装", "pill.installed": "已启用", "pill.disabled": "已停用",
-      "pill.update": "有更新", "pill.incomplete": "安装不完整", "pill.running": "游戏运行中", "pill.loading": "正在读取…",
+      "pill.update": "有更新", "pill.incomplete": "安装不完整", "pill.running": "游戏运行中", "pill.loading": "正在读取…", "pill.record": "安装记录无法读取",
       "lang.label": "语言", "theme.system": "主题：跟随系统", "theme.light": "主题：浅色", "theme.dark": "主题：深色",
       "eyebrow": "NIMBY Rails · ReShade 插件",
       "hero.no_game.title": "没有找到<g> NIMBY Rails</g>",
@@ -66,6 +70,8 @@
       "hero.update.sub": "已安装 {a}，可安装 {b}。更新会保留你的设置和人物模型。",
       "hero.incomplete.title": "安装<g>不完整</g>",
       "hero.incomplete.sub": "有文件缺失，或者上次安装中断了。重新安装即可修复。",
+      "hero.record.title": "安装记录<g>无法读取</g>",
+      "hero.record.sub": "游戏文件夹里的安装记录（nimby3d_install.json）无法读取。在能读取之前，安装、更新、启用或停用、卸载和同步存档都会被拒绝；没有改动任何文件。",
       "act.install": "安装并启用", "act.update": "更新", "act.repair": "修复安装", "act.enable": "启用", "act.disable": "停用",
       "act.refresh": "更新存档数据", "act.watch": "自动同步存档", "act.remove": "卸载并删除", "act.choose_game": "选择游戏文件夹…",
       "act.open_folder": "打开文件夹", "act.change": "更改…", "act.autodetect": "自动检测", "act.choose_save": "选择存档…",
@@ -148,6 +154,7 @@
       "log.running_next_start": "游戏正在运行，会继续使用启动时的版本。重启游戏后使用新版本。",
       "log.refreshed": "{time} {save} 的数据：{stations} 个车站，{nodes} 个轨道节点，{platforms} 个站台，{signals} 个信号机",
       "log.watching": "正在监视 {dir} 里的存档", "log.watch_failed": "暂时无法读取 {name}（{error}），稍后重试",
+      "log.watch_gave_up": "无法读取 {name}（{error}）；在游戏再次存档之前不再重试",
       "log.disabled_file": "{name} → {to}", "log.dxgi_not_ours_kept": "dxgi.dll 不是本工具安装的：保持不变（只停用插件）",
       "log.disabled": "已停用：游戏启动时不加载 ReShade 和插件，直到重新启用", "log.enable_foreign_dxgi": "已有他人的 dxgi.dll：Nimby3D 的 ReShade 保持关闭",
       "log.enabled_file": "{from_} → {name}", "log.enabled": "已启用", "log.enabled_running": "已启用：下次启动游戏时生效",
@@ -180,6 +187,10 @@
       "err.bad_setting": "{key} is not a setting of nimby3d.ini.", "err.bad_value": "{key}: {value} is not a number.", "err.bad_file": "Not one of the add-on's files: {name}",
       "err.no_train_editor": "The train editor is not installed.", "err.train_editor_broken": "The train editor could not be loaded: {error}", "err.no_such_call": "No such call: {name}",
       "err.bad_request": "Bad request: {message}",
+      "err.bad_log": "There is no such log: {name}", "err.bad_pref": "This preference could not be saved: {key}", "err.bad_key": "Not a valid key for nimby3d.ini: {key}", "err.watch_stopped": "Auto-sync was stopped.",
+      "err.record_unreadable": "The install record ({name}) in the game folder cannot be read, so nothing was changed. Try again; if the file is damaged, delete it yourself (Nimby3D then no longer knows which files it put there).",
+      "err.holds_packs_folder": "{name} is not a pack: the shader packs folder itself is inside it.", "err.pack_too_big": "{name} is too large to be a shader pack (more than {gb} GB or {files} files).",
+      "err.profile_unchecked": "The profile {name} was not saved: without the pack reader (n3d_packinfo.exe) it cannot be checked against the pack ({error}).",
       "guide.toc": "On this page", "guide.title": "Guide", "guide.lead": "From the one-click install to every key in the game: everything you need to use Nimby3D.", "guide.or": "or",
       "about.title": "About the author", "about.lead": "A small wish to see my own network in 3D, right in the game window.", "about.alt": "Portrait of adaihappyjan",
       "about.callme": "You can call me Adai!", "about.hello": "Hello, fellow NIMBY Rails players～",
@@ -197,7 +208,7 @@
       "err.already_running": "NIMBY Rails is already running.", "err.bad_link": "That link can't be opened.",
       "hero.no_game.steam": "Nimby3D needs NIMBY Rails from Steam. Install the game there, then click Check again. If it is installed in a folder Steam doesn't list, choose that folder.",
       "pill.no_game": "Game not found", "pill.not_installed": "Not installed", "pill.installed": "Enabled", "pill.disabled": "Disabled",
-      "pill.update": "Update available", "pill.incomplete": "Incomplete", "pill.running": "Game running", "pill.loading": "Loading…",
+      "pill.update": "Update available", "pill.incomplete": "Incomplete", "pill.running": "Game running", "pill.loading": "Loading…", "pill.record": "Install record unreadable",
       "lang.label": "Language", "theme.system": "Theme: follow system", "theme.light": "Theme: light", "theme.dark": "Theme: dark",
       "eyebrow": "NIMBY Rails · ReShade add-on",
       "hero.no_game.title": "<g>NIMBY Rails</g> not found",
@@ -215,6 +226,8 @@
       "hero.update.sub": "Installed {a}, available {b}. Updating keeps your settings and player figure.",
       "hero.incomplete.title": "Installation <g>incomplete</g>",
       "hero.incomplete.sub": "Some files are missing or the last install was interrupted. Installing again repairs it.",
+      "hero.record.title": "The install record <g>cannot be read</g>",
+      "hero.record.sub": "The install record (nimby3d_install.json) in the game folder cannot be read. Until it can, installing, updating, turning Nimby3D on or off, uninstalling and syncing saves are refused; nothing was changed.",
       "act.install": "Install & enable", "act.update": "Update", "act.repair": "Repair", "act.enable": "Enable", "act.disable": "Disable",
       "act.refresh": "Refresh save data", "act.watch": "Auto-sync saves", "act.remove": "Uninstall & delete", "act.choose_game": "Choose game folder…",
       "act.open_folder": "Open folder", "act.change": "Change…", "act.autodetect": "Auto-detect", "act.choose_save": "Choose save…",
@@ -318,12 +331,20 @@
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+  const PLACEHOLDER = /\{(\w+)\}/g;
+  const hasParam = (p, k) => !!p && p[k] !== undefined && p[k] !== null;
+  const textOf = (key) => (I18N[lang][key] !== undefined ? I18N[lang][key] : I18N.en[key]);
+  // A text with its {placeholders} filled in. One the parameters do not have is left out: a raw {name} never reaches
+  // the page. (Texts made from the backend's replies ask complete() first and use the reply's own sentence instead.)
   function t(key, p) {
-    let s = I18N[lang][key];
-    if (s === undefined) s = I18N.en[key];
+    const s = textOf(key);
     if (s === undefined) return key;
-    if (p) s = s.replace(/\{(\w+)\}/g, (m, k) => (p[k] !== undefined && p[k] !== null ? String(p[k]) : m));
-    return s;
+    return s.replace(PLACEHOLDER, (m, k) => (hasParam(p, k) ? String(p[k]) : ""));
+  }
+  // whether there is a text for the key and the parameters fill every placeholder of it
+  function complete(key, p) {
+    const s = textOf(key);
+    return s !== undefined && Array.from(s.matchAll(PLACEHOLDER)).every((m) => hasParam(p, m[1]));
   }
   const tHtml = (key, p) => esc(t(key, p)).replace(/&lt;g&gt;(.*?)&lt;\/g&gt;/g, '<span class="grad">$1</span>');
   const icon = (id, cls = "i") => `<svg class="${cls}"><use href="#${id}"/></svg>`;
@@ -491,9 +512,11 @@
         toast(tone, lines[0], lines.slice(1).join("\n"));
       },
       confirm: (o) => confirmDialog(o || {}),
+      // a failure a call's result carries ({error, message, params}), said in the page's language
+      errText: (res) => errText(res),
       openExternal: (url) => pageCall("open_url", [String(url)]).then(() => true),
-      pickFile: (o = {}) => pageCall("pick_file", { title: o.title || "", filters: o.filters || [], save: !!o.save, name: o.name || "" }).then((r) => r.path || null),
-      pickFolder: (o = {}) => pageCall("pick_dir", { title: o.title || "" }).then((r) => r.path || null),
+      pickFile: (o = {}) => pageCall("pick_file", { title: o.title || "", filters: o.filters || [], save: !!o.save, name: o.name || "" }).then((r) => (r && r.path) || null),
+      pickFolder: (o = {}) => pageCall("pick_dir", { title: o.title || "" }).then((r) => (r && r.path) || null),
       status: () => S,
       go: (v) => setView(String(v)),
       page: pageId,
@@ -504,14 +527,23 @@
     await bridgeReady;
     const res = await Bridge.call("page_call", String(method), args === undefined ? {} : args);
     if (res && res.ok) return res.result;
-    const known = res && I18N.en["err." + res.error];
-    const err = new Error(known ? errText(res) : (res && (res.message || res.error)) || "?");
+    // (errText: the text for the reply's code; without one the backend's sentence, its message_zh in Chinese)
+    const err = new Error(res ? errText(res) : "?");
     err.code = res && res.error;
     err.params = (res && res.params) || {};
     err.response = res;
     throw err;
   }
+  // One question at a time: a confirm asked for while another is open waits for that one's answer, then shows
+  // (opening it at once closed the first, and both came back as "cancel").
+  let confirmChain = Promise.resolve();
   function confirmDialog(o) {
+    const ask = () => showConfirm(o);
+    const answer = confirmChain.then(ask, ask);
+    confirmChain = answer.then(() => {}, () => {});
+    return answer;
+  }
+  function showConfirm(o) {
     const dlg = $("#dlg-confirm");
     $("#cf-title").textContent = o.title || "";
     $("#cf-body").textContent = o.body || "";
@@ -532,7 +564,8 @@
       };
       const onOk = (ev) => { ev.preventDefault(); finish(true); };
       const onCancel = () => finish(false);
-      const onClose = () => finish(false);
+      // (a close event is sent after the fact: one still on its way from the question before is not this one's)
+      const onClose = () => { if (!dlg.open) finish(false); };
       const cleanup = () => {
         $("#cf-form").removeEventListener("submit", onOk);
         $("#cf-cancel").removeEventListener("click", onCancel);
@@ -695,11 +728,19 @@
     const d = new Date(epoch * 1000);
     return [d.getHours(), d.getMinutes(), d.getSeconds()].map((x) => String(x).padStart(2, "0")).join(":");
   };
+  // What a failed reply says, in the page's language: the text for its code (err.<code>) when there is one and the
+  // reply has every parameter that text needs; otherwise the backend's own sentence (message_zh in Chinese when the
+  // reply carries one, else message). A code alone is the last resort.
   function errText(res) {
     if (!res) return t("err.offline");
     const key = "err." + res.error;
-    if (I18N.en[key]) return t(key, Object.assign({ message: res.message }, res.params || {}));
-    return res.message || res.error || "?";
+    const own = (lang === "zh" && res.message_zh) || res.message;
+    const p = Object.assign({ message: res.message }, res.params || {});
+    if (lang === "zh" && res.message_zh) p.message = res.message_zh;
+    if (complete(key, p)) return t(key, p);
+    if (own) return String(own);
+    if (textOf(key) !== undefined) return t(key, p).replace(/[\s:：(（]+$/, "");
+    return res.error || "?";
   }
 
   // ------------------------------------------------------------------ theme and language
@@ -859,7 +900,7 @@
         const p = Object.assign({}, e.params || {});
         if (p.result !== undefined) p.result = translateResult(p.result);
         if (p.names !== undefined) p.names = translateResult(p.names);
-        return t("log." + e.key, p);
+        if (complete("log." + e.key, p)) return t("log." + e.key, p);
       }
       return e.text;
     }
@@ -872,7 +913,7 @@
     if (e.type === "op_start") return "op";
     if (e.type === "op_end") return e.ok ? "ok" : "err";
     if (e.type === "watch") return e.error ? "warn" : "op";
-    if (e.type === "log" && /^(watch_failed|remove_failed|kept_file|dxgi_not_ours_kept|enable_foreign_dxgi|avatar_replacing|no_dem|running_next_start)$/.test(e.key || "")) return "warn";
+    if (e.type === "log" && /^(watch_failed|watch_gave_up|remove_failed|kept_file|dxgi_not_ours_kept|enable_foreign_dxgi|avatar_replacing|no_dem|running_next_start)$/.test(e.key || "")) return "warn";
     return "";
   }
   function addLog(e) {
@@ -913,10 +954,12 @@
     }
   }
 
-  let logFileTimer = null;
+  let logFileTimer = null, logFileSeq = 0;
   async function loadLogFile() {
-    const name = logTab === "addon" ? "nimby3d_probe.log" : "ReShade.log";
+    const tab = logTab, my = ++logFileSeq;
+    const name = tab === "addon" ? "nimby3d_probe.log" : "ReShade.log";
     const res = await Bridge.call("read_log", name, 200);
+    if (my !== logFileSeq || logTab !== tab) return; // (another tab was chosen, or a later read is on its way)
     const pre = $("#logfile"), meta = $("#logfile-meta");
     if (!res.ok) { pre.textContent = errText(res); meta.hidden = true; return; }
     const lg = res.log;
@@ -983,11 +1026,15 @@
     if (st === "not_installed") return go("install", "i-download", "act.install", "install", "act.install_play");
     if (st === "incomplete") return go("install", "i-download", "act.repair", "install", "act.repair_play");
     if (st === "disabled") return go("enable", "i-power", "act.enable", "enable", "act.enable_play");
-    if (s.update_available) return Object.assign(go("install", "i-update", "act.update", "install", "act.update_play"), { icon: "i-update" });
+    if (s.update_available && !badRecord(s)) return Object.assign(go("install", "i-update", "act.update", "install", "act.update_play"), { icon: "i-update" });
     if (running) return { act: "none", icon: "i-play", label: "act.running", op: null, running: true };
     return { act: "play", icon: "i-play", label: "act.play", op: null };
   }
-  const STATE_TONE = { no_game: "danger", not_installed: "info", installed: "ok", disabled: "muted", update: "warn", incomplete: "warn" };
+  const STATE_TONE = { no_game: "danger", not_installed: "info", installed: "ok", disabled: "muted", update: "warn", incomplete: "warn", record: "danger" };
+  // The install record is in the game folder but cannot be read (status.manifest.unreadable). The backend then refuses
+  // whatever would change the game folder, and what the status says that comes from the record (whose dxgi.dll this
+  // is, whether files are unchanged, the exported data, an update) is not known: the page says so instead.
+  const badRecord = (s) => !!(s && s.manifest && s.manifest.unreadable);
 
   function note(tone, ic, text) {
     return `<div class="note" data-tone="${tone}">${icon(ic)}<span>${esc(text)}</span></div>`;
@@ -998,7 +1045,8 @@
     document.body.classList.remove("loading");
     const st = s.state;
     const running = !!(s.game && s.game.running);
-    const pillKey = st === "installed" && s.update_available ? "update" : st;
+    const noRecord = badRecord(s);
+    const pillKey = noRecord ? "record" : st === "installed" && s.update_available ? "update" : st;
     const busy = curOp || (s.app && s.app.busy);
     const saves = s.saves || {};
     const haveSave = !!(saves.chosen_info ? saves.chosen_info.exists : saves.newest);
@@ -1015,10 +1063,11 @@
     // hero
     const hero = $("#hero");
     hero.dataset.state = st;
-    const titleKey = pillKey === "update" ? "hero.update.title" : `hero.${st}.title`;
+    const titleKey = pillKey === "update" || pillKey === "record" ? `hero.${pillKey}.title` : `hero.${st}.title`;
     $("#hero-title").innerHTML = tHtml(titleKey);
     let sub;
-    if (pillKey === "update") sub = t("hero.update.sub", { a: sha8(s.installed && s.installed.sha) || "—", b: sha8(s.available && s.available.sha) || "—" });
+    if (noRecord) sub = t("hero.record.sub");
+    else if (pillKey === "update") sub = t("hero.update.sub", { a: sha8(s.installed && s.installed.sha) || "—", b: sha8(s.available && s.available.sha) || "—" });
     else if (st === "installed" && (s.staged || []).length) sub = t("hero.staged.sub");
     else if (st === "installed" && running) sub = t("hero.installed_running.sub");
     else if (st === "no_game" && s.game && s.game.dir) sub = t("hero.no_game.sub_dir", { dir: s.game.dir });
@@ -1066,7 +1115,7 @@
     const notes = [];
     if (running && st !== "no_game") notes.push(note("info", "i-info", t("note.running")));
     if ((s.staged || []).length) notes.push(note("warn", "i-clock", t("note.staged")));
-    if (s.reshade && s.reshade.foreign_dxgi) notes.push(note("warn", "i-alert", t("note.foreign_dxgi")));
+    if (s.reshade && s.reshade.foreign_dxgi && !noRecord) notes.push(note("warn", "i-alert", t("note.foreign_dxgi")));
     if (s.reshade && (s.reshade.other_proxies || []).length) notes.push(note("warn", "i-alert", t("note.other_proxies", { names: s.reshade.other_proxies.join(", ") })));
     if (st !== "no_game" && (st !== "installed" || s.update_available) && missingSrc.length) {
       notes.push(note("danger", "i-x-circle", t("note.no_build", { what: missingSrc.map((k) => (src[k] && src[k].path) || k).join(", ") })));
@@ -1115,7 +1164,8 @@
   function renderAddon(s) {
     clearSk("#addon-installed", "#addon-available", "#addon-reshade", "#files-summary");
     const st = s.state;
-    const key = st === "installed" && s.update_available ? "update" : st;
+    const noRecord = badRecord(s);
+    const key = noRecord ? "record" : st === "installed" && s.update_available ? "update" : st;
     setBadge($("#addon-badge"), STATE_TONE[key], t("pill." + key));
     const inst = s.installed || {}, av = s.available || {};
     $("#addon-installed").innerHTML = inst.sha
@@ -1128,7 +1178,8 @@
     $("#addon-available").title = av.path || "";
     const r = s.reshade || {};
     let rs = t("reshade.none");
-    if (r.foreign_dxgi) rs = `<span style="color:var(--warn)">${esc(t("reshade.foreign"))}</span>`;
+    if (noRecord && r.present) rs = "—"; // (whose it is cannot be told)
+    else if (r.foreign_dxgi) rs = `<span style="color:var(--warn)">${esc(t("reshade.foreign"))}</span>`;
     else if (r.ours) rs = esc(st === "disabled" ? t("reshade.ours_off") : t("reshade.ours")) + (r.update ? ` <span class="faint">· ${esc(t("reshade.update"))}</span>` : "");
     else rs = esc(rs);
     $("#addon-reshade").innerHTML = rs;
@@ -1137,6 +1188,9 @@
     const sum = $("#files-summary");
     if (!fs || !files.length) {
       sum.textContent = t("files.none");
+      sum.style.color = "";
+    } else if (noRecord) { // (there, but whether they are as installed cannot be told)
+      sum.textContent = "—";
       sum.style.color = "";
     } else if (fs.missing || fs.modified) {
       sum.textContent = t("files.problems", { missing: fs.missing, modified: fs.modified });
@@ -1169,7 +1223,7 @@
       const ex = isoEpoch(d.exported_at);
       $("#data-from").innerHTML = `${esc(d.save_name)}<span class="sub-line" title="${esc(when(ex))}">${esc(t("data.exported", { when: rel(ex) }))}</span>`;
     } else {
-      $("#data-from").innerHTML = `<span class="faint">${esc(t("data.none"))}</span>`;
+      $("#data-from").innerHTML = badRecord(s) ? "—" : `<span class="faint">${esc(t("data.none"))}</span>`;
     }
     $("#data-from").title = d.save || "";
     const pinned = s.app && s.app.pinned_save;
@@ -1201,7 +1255,7 @@
     if (a.present) {
       $("#avatar-name").textContent = a.name || "nimby3d_avatar.vrm";
       $("#avatar-name").title = a.source || "";
-      $("#avatar-meta").textContent = t("avatar.meta", { size: bytes(a.size) }) + (a.ours ? "" : " · " + t("avatar.hand"));
+      $("#avatar-meta").textContent = t("avatar.meta", { size: bytes(a.size) }) + (a.ours || badRecord(s) ? "" : " · " + t("avatar.hand"));
     } else {
       $("#avatar-name").textContent = t("avatar.none_title");
       $("#avatar-name").title = "";
@@ -1239,20 +1293,47 @@
   }
 
   // ------------------------------------------------------------------ talking to the backend
+  // curOp is the operation shown as running. Replies can overtake each other, so what a reply says about "running"
+  // counts only when nothing changed while it was on its way: opMark goes up each time an operation is taken as
+  // running, opEnds each time one is seen to end. A reply asked for before an end may still name that operation
+  // (it must not bring it back: nothing would ever clear it); a reply that names none, asked for after curOp was
+  // set, says it is over (this heals an end the page never heard of).
+  let opMark = 0, opEnds = 0, lastHeard = Date.now();
+  function setOp(name) {
+    curOp = name;
+    opMark++;
+    lastHeard = Date.now();
+    progress = { fraction: null, step: null };
+  }
+  function clearOp() {
+    curOp = null;
+    progress = { fraction: null, step: null };
+  }
   let statusPending = null;
   async function refreshStatus() {
     if (statusPending) return statusPending;
+    let again = false;
     statusPending = (async () => {
+      const mark = opMark, ends = opEnds;
       const res = await Bridge.call("status");
       if (res.ok) {
         S = res.status;
-        if (S.app && !curOp && S.app.busy) curOp = S.app.busy;
+        const busy = (S.app && S.app.busy) || null;
+        if (ends !== opEnds) { // an operation ended meanwhile: this picture is from before, ask for a new one
+          if (S.app) S.app.busy = curOp;
+          again = true;
+        } else if (busy) {
+          if (!curOp) setOp(busy);
+        } else if (curOp && mark === opMark) {
+          clearOp();
+        }
         render();
       } else if (res.error === "offline" || res.error === "token") {
         offline(res);
       }
     })();
     try { await statusPending; } finally { statusPending = null; }
+    if (again) scheduleStatus(50);
   }
   let statusTimer = null;
   function scheduleStatus(ms = 150) {
@@ -1275,13 +1356,13 @@
         break;
       case "op_start":
         addLog(e);
-        if (!replay) { curOp = e.op; progress = { fraction: null, step: null }; if (S) render(); }
+        if (!replay) { setOp(e.op); if (S) render(); }
         break;
       case "op_end":
         addLog(e);
         if (!replay) {
-          curOp = null;
-          progress = { fraction: null, step: null };
+          opEnds++;
+          clearOp();
           finished(e);
           scheduleStatus(50);
         }
@@ -1331,6 +1412,7 @@
 
   async function pollEvents() {
     for (;;) {
+      const mark = opMark;
       const res = await Bridge.call("events", seq, 15);
       if (!res.ok) {
         if (res.error === "token") { offline(res); return; }
@@ -1338,13 +1420,23 @@
         continue;
       }
       if (offlineShown) { offlineShown = false; toast("ok", "Nimby3D", "✓"); }
-      if (res.reset) { seq = 0; }
-      for (const e of res.events) onEvent(e, false);
+      if (res.reset) { // a manager started anew: what it sends is its history, and whatever ran before is over
+        seq = 0;
+        opEnds++;
+        clearOp();
+        scheduleStatus(50);
+      }
+      if (res.events.length) lastHeard = Date.now();
+      for (const e of res.events) onEvent(e, !!res.reset);
       seq = res.seq;
+      // (a reply may say what runs now. "busy": none, while one is still shown that was already shown when this was
+      // asked for: it is over, and its end was never heard)
+      if (res.busy === null && curOp && mark === opMark) { opEnds++; clearOp(); if (S) render(); scheduleStatus(50); }
     }
   }
 
   async function act(name, ...args) {
+    const ends = opEnds;
     const res = await Bridge.call(name, ...args);
     if (!res.ok && !res.cancelled) {
       if (res.error === "no_dialog" && name === "choose_game_folder") { openPath(); return res; }
@@ -1353,7 +1445,9 @@
       else if (I18N.en[opKey]) toast("danger", t("op.failed", { op: t(opKey) }), errText(res));
       else toast("danger", errText(res));
     }
-    if (res.ok && res.op) { curOp = curOp || res.op; progress = { fraction: null, step: null }; if (S) render(); }
+    // (an end seen while this reply was on its way can be this operation's own: then it is over, not running;
+    // one that is still running has sent its op_start, or will)
+    if (res.ok && res.op) { if (!curOp && ends === opEnds) setOp(res.op); if (S) render(); }
     scheduleStatus(60);
     return res;
   }
@@ -1503,7 +1597,13 @@
     $("#btn-log-refresh").addEventListener("click", loadLogFile);
     $("#btn-log-open").addEventListener("click", () => act("open_log", logTab === "addon" ? "nimby3d_probe.log" : "ReShade.log"));
     document.addEventListener("visibilitychange", () => { if (!document.hidden) scheduleStatus(10); });
-    setInterval(() => { if (!document.hidden && !curOp) refreshStatus(); }, 4000);
+    // While an operation runs the status is left alone (reading it opens the files being replaced), unless nothing at
+    // all has been heard from it for a minute: then one look tells whether it is still running.
+    setInterval(() => {
+      if (document.hidden) return;
+      if (!curOp) refreshStatus();
+      else if (Date.now() - lastHeard > 60000) { lastHeard = Date.now(); refreshStatus(); }
+    }, 4000);
     setInterval(() => { if (S && !document.hidden) { renderData(S, curOp); } }, 30000); // relative times
   }
 

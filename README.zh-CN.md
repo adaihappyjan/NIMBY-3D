@@ -8,7 +8,7 @@
 
 <br>
 
-<a href="https://github.com/adaihappyjan/NIMBY-3D/releases/latest/download/Nimby3D-0.1.0-win64.zip"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Nimby3D%200.1.0%20Windows%20%E7%89%88-2EE6C8?style=for-the-badge&labelColor=0B1220" alt="下载 Nimby3D 0.1.0 Windows 版" height="40"></a>
+<a href="https://github.com/adaihappyjan/NIMBY-3D/releases/latest/download/Nimby3D-0.1.1-win64.zip"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Nimby3D%200.1.1%20Windows%20%E7%89%88-2EE6C8?style=for-the-badge&labelColor=0B1220" alt="下载 Nimby3D 0.1.1 Windows 版" height="40"></a>
 
 <a href="https://store.steampowered.com/app/1134710/NIMBY_Rails/"><img src="https://img.shields.io/badge/NIMBY%20Rails-Steam-1b2838?style=flat-square&logo=steam&logoColor=white" alt="Steam 上的 NIMBY Rails"></a>
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20(64%20%E4%BD%8D)-3A9BFF?style=flat-square" alt="Windows 10 或 11，64 位">
@@ -119,7 +119,7 @@ Nimby3D 在<b>游戏自己的窗口里</b>把 NIMBY Rails 的地图变成 3D 世
 
 ## 快速开始
 
-**1.** [下载 **Nimby3D-0.1.0-win64.zip**](https://github.com/adaihappyjan/NIMBY-3D/releases/latest/download/Nimby3D-0.1.0-win64.zip)。
+**1.** [下载 **Nimby3D-0.1.1-win64.zip**](https://github.com/adaihappyjan/NIMBY-3D/releases/latest/download/Nimby3D-0.1.1-win64.zip)。
 
 **2.** 右键点击 ZIP →“**全部解压缩…**”。
 

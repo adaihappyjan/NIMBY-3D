@@ -71,7 +71,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -83,7 +82,9 @@ if str(HERE) not in sys.path:
 
 GAME_EXE = "NimbyRails.exe"
 STEAM_APPID = "1134710"
-DEV_TOOLS = PROJECT.parents[1] / "tools"  # the developer's tools folder, beside the project's parent folder
+# the developer's tools folder, beside the project's parent folder (.parent.parent, not .parents[1]: a package
+# extracted straight into a drive's root has no second parent, and the root's parent is the root itself)
+DEV_TOOLS = PROJECT.parent.parent / "tools"
 PACKAGE_MARKER = ".nimby3d-package.json"  # written by tools/package_release.py into a released package
 MANIFEST_NAME = "nimby3d_install.json"
 AMBIENT_DIR = "nimby3d_ambient"
@@ -106,6 +107,7 @@ USER_DATA = ["nimby3d.ini", "nimby3d_units.txt", "nimby3d_stations.txt", "nimby3
 # other dlls that load a ReShade (or another injector) into a D3D11 game
 OTHER_PROXIES = ["d3d11.dll", "d3d12.dll", "dxgi.dll", "opengl32.dll", "dinput8.dll", "d3d9.dll", "version.dll", "winmm.dll"]
 DATA_FILES = ["nimby3d_data.bin", "nimby3d_tracks.bin", "nimby3d_dem.bin"]
+WATCH_TRIES = 3  # how often the watch tries to export one and the same unchanged save before it waits for the next
 
 
 # ---------------------------------------------------------------- messages and errors
@@ -543,12 +545,23 @@ class Manifest:
         self.path = self.game / MANIFEST_NAME
         self.exists = self.path.exists()
         self.data: dict = {}
-        for attempt in range(3) if self.exists else ():
-            try:  # another process may be replacing it right now
-                self.data = json.loads(self.path.read_text("utf-8"))
-                break
-            except (OSError, ValueError):
-                time.sleep(0.05)
+        # there, but it could not be read (held by another program, damaged, not a record at all): it still is what
+        # proves which files are this tool's, so it is never written over and nothing is changed without it (check)
+        self.unreadable = False
+        if self.exists:
+            data = None
+            for attempt in range(6):
+                try:  # another process may be replacing it right now
+                    data = json.loads(self.path.read_text("utf-8"))
+                    break
+                except (OSError, ValueError):
+                    time.sleep(0.05)
+            if self._is_record(data):
+                self.data = data
+            elif self.path.exists():
+                self.unreadable = True
+            else:  # taken away while it was read
+                self.exists = False
         # a record of the first versions (no "format"; "files" name -> sha), or one migrated from it: those versions
         # wrote ReShade.ini whole and put every file of INSTALLED there. A record that cannot be read proves nothing.
         old_format = "format" not in self.data and isinstance(self.data.get("files"), dict) and bool(self.data.get("files"))
@@ -566,11 +579,25 @@ class Manifest:
             if v and v not in self.data["history"].setdefault(name, []):
                 self.data["history"][name].append(v)
 
+    @staticmethod
+    def _is_record(data) -> bool:
+        return (isinstance(data, dict) and all(isinstance(data.get(k, {}), dict) for k in ("files", "meta", "history"))
+                and all(isinstance(v, list) for v in data.get("history", {}).values()) and isinstance(data.get("aside", []), list))
+
+    def check(self) -> "Manifest":
+        """Before anything is changed: refuse when the record is there but could not be read."""
+        if self.unreadable:
+            raise InstallError("record_unreadable", "the install record ({name}) in the game folder cannot be read, so nothing was changed. "
+                               "Try again; if the file is damaged, delete it yourself (the tool then no longer knows which files it put there)",
+                               name=MANIFEST_NAME, path=str(self.path))
+        return self
+
     @property
     def files(self) -> dict:
         return self.data["files"]
 
     def save(self) -> None:
+        self.check()
         self.data["format"] = 2
         self.data["tool"] = "nimby3d tools/install.py"
         self.data["updated"] = _now()
@@ -971,7 +998,17 @@ def dem_path(game: Path) -> Path | None:
 
 
 def _scratch(game: Path) -> Path:
-    return Path(tempfile.mkdtemp(prefix=TMP_PREFIX, dir=str(game)))
+    """A folder of its own in the game folder for the files being made (moving them into place is then a rename).
+    Not tempfile.mkdtemp: from Python 3.12.4 on that gives the folder an access list for its owner alone, and a file
+    made in it keeps that list when it is moved out, so the data files would be unreadable for any other account."""
+    for _ in range(100):
+        p = game / f"{TMP_PREFIX}{os.getpid()}_{os.urandom(4).hex()}"
+        try:
+            os.mkdir(p)
+            return p
+        except FileExistsError:
+            continue
+    raise FileExistsError(str(game / (TMP_PREFIX + "*")))
 
 
 def _clean_scratch(game: Path, older_than: float = 3600.0) -> None:
@@ -1058,17 +1095,22 @@ def _ours_by_name(name: str) -> bool:
 
 
 def _aside_candidates(game: Path, man: Manifest) -> list[Path]:
-    """Renamed-aside copies this tool made: those recorded, those of the add-on, and dxgi.dll ones that are byte for byte a ReShade it put."""
+    """Renamed-aside copies this tool made: those recorded, and <name>.old<N> files that are byte for byte a file it put
+    under <name>. Under a record of the first versions (which kept no list of theirs, and whose older builds it does not
+    know) also the add-on's by name. Never anything else called .old<N>: a player's own backup of nimby3d.ini, say."""
     out = []
     for n in man.data.get("aside", []):
-        p = game / n
-        if p.exists():
-            out.append(p)
+        if isinstance(n, str) and re.fullmatch(r"[^\\/:]+\.old\d+", n) and (game / n).is_file():
+            out.append(game / n)
     for p in game.glob("*.old*"):
-        if p in out or not re.fullmatch(r".+\.old\d+", p.name):
+        if p in out or not re.fullmatch(r".+\.old\d+", p.name) or not p.is_file():
             continue
         base = p.name.rsplit(".old", 1)[0]
-        if _ours_by_name(base) or (base in man.files or base in man.data["history"]) and man.current_sha(base, p) in man.known(base):
+        ours = man.legacy and base == "nimby3d.addon64"
+        if not ours and man.known(base):
+            with contextlib.suppress(OSError):
+                ours = sha_cached(p) in man.known(base)
+        if ours:
             out.append(p)
     return out
 
@@ -1102,7 +1144,7 @@ def install(game=None, save=None, *, saves_dir=None, sources: dict | None = None
     if not save.is_file():
         raise InstallError("save_missing", "save not found: {path}", path=str(save))
     running = game_running(game)
-    man = Manifest(game)
+    man = Manifest(game).check()
     dxgi = game / "dxgi.dll"
     if dxgi.exists() and not man.is_ours("dxgi.dll", dxgi):
         raise InstallError("foreign_dxgi", "a dxgi.dll that this tool did not install is already in the game folder; not overwriting it")
@@ -1113,8 +1155,13 @@ def install(game=None, save=None, *, saves_dir=None, sources: dict | None = None
     try:
         info = export_save(save, scratch, game, step, log)
         # from here on every file is recorded as soon as it is in place
-        if not man.exists or "preexisting" not in man.data:
-            man.data["preexisting"] = [n for n in RESHADE_GENERATED + ["ReShade.ini"] if (game / n).exists()] if not man.exists else []
+        if "preexisting" not in man.data:
+            # what ReShade writes beside its dll and is here before this tool's ReShade ever was: someone's own, kept by
+            # remove. Asked of the ReShade, not of the record: choosing a figure (or turning a leftover add-on off) makes
+            # a record before the first install does. A record that already knows a ReShade of this tool's but has no
+            # list is an earlier version's: as before, nothing of ReShade's counts as someone else's there.
+            first = not man.known("dxgi.dll") and not man.legacy
+            man.data["preexisting"] = [n for n in RESHADE_GENERATED + ["ReShade.ini"] if (game / n).exists()] if first else []
             man.data.setdefault("installed_at", _now())
         man.save()
         cleanup_aside(game, man)
@@ -1192,7 +1239,7 @@ def refresh(game=None, save=None, *, saves_dir=None, log=print, progress=None) -
     """The save's data only. The add-on notices the files changing and reads them again."""
     step = _Steps(progress)
     game = resolve_game(game)
-    man = Manifest(game)
+    man = Manifest(game).check()
     if not man.exists:
         raise InstallError("not_installed", "not installed; run install first")
     save = Path(save) if save else newest_save(saves_dir)
@@ -1236,7 +1283,7 @@ def watch(game=None, *, saves_dir=None, save=None, stop: threading.Event | None 
     game = resolve_game(game)
     saves = find_saves(saves_dir)
     stop = stop or threading.Event()
-    man = Manifest(game)
+    man = Manifest(game).check()
     if not man.exists:
         raise InstallError("not_installed", "not installed; run install first")
     log(Msg("watching", "watching {dir} for saves; Ctrl+C stops", dir=str(Path(save).parent if save else saves)))
@@ -1247,6 +1294,20 @@ def watch(game=None, *, saves_dir=None, save=None, stop: threading.Event | None 
             last = (first, first.stat().st_mtime, first.stat().st_size)
     beat = watch_heartbeat_path()
     since = time.time()
+    # a save that cannot be exported as it is (same time, same size): tried WATCH_TRIES times, further apart each
+    # time, then left alone until the game writes it again (or another save)
+    failed, tries, retry_at = None, 0, 0.0
+
+    def note_failure(ex: Exception) -> None:
+        nonlocal failed, tries, retry_at
+        tries = tries + 1 if stamp == failed else 1
+        failed = stamp
+        retry_at = time.monotonic() + interval * 2 ** tries
+        if tries >= WATCH_TRIES:
+            log(Msg("watch_gave_up", "could not read {name} - {error}; not tried again until the game saves again", name=current.name, error=str(ex)))
+        else:
+            log(Msg("watch_failed", "could not read {name} - {error}", name=current.name, error=str(ex)))
+
     try:
         while not stop.is_set():
             with contextlib.suppress(OSError):
@@ -1259,7 +1320,7 @@ def watch(game=None, *, saves_dir=None, save=None, stop: threading.Event | None 
             except (InstallError, OSError):
                 stop.wait(interval)
                 continue
-            if stamp != last:
+            if stamp != last and not (stamp == failed and (tries >= WATCH_TRIES or time.monotonic() < retry_at)):
                 if stop.wait(settle):  # let the game finish writing it
                     break
                 with contextlib.suppress(OSError):
@@ -1267,21 +1328,27 @@ def watch(game=None, *, saves_dir=None, save=None, stop: threading.Event | None 
                         try:
                             with (lock if lock is not None else contextlib.nullcontext()):
                                 result = refresh(game, current, log=log)
-                            last = stamp
+                            last, failed = stamp, None
                             if on_refresh:
                                 on_refresh(result)
                         except InstallError as ex:
                             if ex.code in ("not_installed", "watch_stopped"):
                                 raise
-                            log(Msg("watch_failed", "could not read {name} - {error}", name=current.name, error=str(ex)))
-                        except Exception as ex:  # a save caught half written: try again on the next round
-                            log(Msg("watch_failed", "could not read {name} - {error}", name=current.name, error=str(ex)))
+                            note_failure(ex)
+                        except Exception as ex:  # a save caught half written: it changes again, and is read then
+                            note_failure(ex)
             stop.wait(interval)
     finally:
-        with contextlib.suppress(OSError, ValueError):
-            d = json.loads(beat.read_text("utf-8"))
-            if int(d.get("pid", 0)) == os.getpid():
-                beat.unlink()
+        for _ in range(20):  # (the manager's status may be reading it at this very moment: Windows then refuses)
+            try:
+                d = json.loads(beat.read_text("utf-8"))
+                if int(d.get("pid", 0)) == os.getpid() and d.get("since") == since:  # (not a later watch's of this process)
+                    beat.unlink()
+                break
+            except PermissionError:
+                time.sleep(0.05)
+            except (OSError, ValueError, TypeError):
+                break
 
 
 # ---------------------------------------------------------------- disable, enable
@@ -1309,7 +1376,7 @@ def disable(game=None, *, log=print, progress=None) -> dict:
     game = resolve_game(game)
     if game_running(game):
         raise InstallError("game_running", "NIMBY Rails is running; quit the game first")
-    man = Manifest(game)
+    man = Manifest(game).check()
     addon = game / "nimby3d.addon64"
     if not addon.exists():
         if is_disabled(game):
@@ -1345,7 +1412,7 @@ def disable(game=None, *, log=print, progress=None) -> dict:
 def enable(game=None, *, log=print, progress=None) -> dict:
     """Undo disable. Works while the game runs; takes effect the next time it starts."""
     game = resolve_game(game)
-    man = Manifest(game)
+    man = Manifest(game).check()
     done, notes = {}, []
     for name in ("dxgi.dll", "nimby3d.addon64"):
         off, on = game / _disabled_name(name), game / name
@@ -1399,7 +1466,7 @@ def set_avatar(path, game=None, *, log=print, progress=None) -> dict:
     src = Path(path)
     check_vrm(src)
     game = resolve_game(game)
-    man = Manifest(game)
+    man = Manifest(game).check()
     dst = game / AVATAR_NAME
     if dst.exists() and AVATAR_NAME not in man.files and not man.legacy:
         log(Msg("avatar_replacing", "replacing a nimby3d_avatar.vrm that was not put there by this tool"))
@@ -1426,7 +1493,7 @@ def set_avatar(path, game=None, *, log=print, progress=None) -> dict:
 
 def clear_avatar(game=None, *, log=print, progress=None) -> dict:
     game = resolve_game(game)
-    man = Manifest(game)
+    man = Manifest(game).check()
     dst = game / AVATAR_NAME
     if dst.exists():
         if AVATAR_NAME not in man.files and not man.legacy:
@@ -1466,7 +1533,7 @@ def _foreign_proxies(game: Path, man: Manifest) -> list[str]:
 def remove_plan(game=None, *, purge: bool = False) -> dict:
     """Exactly what remove would delete, edit and keep (and why)."""
     game = resolve_game(game)
-    man = Manifest(game)
+    man = Manifest(game).check()
     delete, keep, edit = [], [], []
 
     def add(lst, name, reason, **extra):
@@ -1575,7 +1642,7 @@ def remove(game=None, *, purge: bool = False, log=print, progress=None) -> dict:
     if game_running(game):
         raise InstallError("game_running", "NIMBY Rails is running; quit the game first")
     plan = remove_plan(game, purge=purge)
-    man = Manifest(game)
+    man = Manifest(game).check()
     removed, failed = [], []
     items = [e for e in plan["delete"] if e["name"] != MANIFEST_NAME]
     for i, e in enumerate(items):
@@ -1730,7 +1797,7 @@ def status(game=None, *, saves_dir=None, sources: dict | None = None, save=None,
         state = "not_installed"
     out["state"] = state
     out["manifest"] = {"exists": man.exists, "legacy": man.legacy, "installed_at": man.data.get("installed_at"),
-                       "updated": man.data.get("updated")}
+                       "updated": man.data.get("updated"), "unreadable": man.unreadable}
     inst = {}
     for p in (addon, addon_off):
         if p.exists():

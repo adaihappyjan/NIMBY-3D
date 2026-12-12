@@ -1,25 +1,42 @@
 """A mod folder as the nimby3d add-on sees it.
 
-read_units(): the [TrainUnit]s of a mod.txt, read as src/rollingstock.h reads them (a unit counts
-only with an id and a length above 0; keys and values trimmed; ; and # start comment lines).
+read_mod_txt(): the [TrainUnit]s of a mod.txt, read as src/rollingstock.h reads them (a unit counts
+only with an id and a length above 0; keys and values trimmed; ; and # start comment lines), with
+its limits: a list larger than 4 MB is not read at all, an id longer than 256 bytes or a unit past
+the 4096th of a list is left out, and so is a composition of more than 128 units in order or one
+that asks for more than 1000 of a unit ("left_out" counts them).
 
 check_manifest(): nimby3d/manifest.json judged by the rules of src/vehicle_models.h
-(VehicleLibrary::add_mod), with the same outcome for every model: used, or "not used" and why. The
-add-on's own JSON reader is stricter than Python's in places (no byte order mark, no NaN); those
-differences are reported as the add-on would see them.
+(VehicleLibrary::read_mod), with the same outcome for every model: used, or "not used" and why. The
+manifest is parsed by a port of the add-on's own JSON reader (addon_json), which is stricter than
+Python's in places (no byte order mark, no NaN, at most 64 levels of nesting) and looser in others
+(control characters in strings, numbers such as 02); a manifest counts here exactly when it counts
+there. The limits are the add-on's: a manifest of at most 1 MB that names at most 512 models, each
+with a length_m of 0.1 to 1000, one file for a level of detail, reaching no further than twice its
+length_m from its middle. What the add-on counts over all packs together (2 GB of files read, 1 GB
+kept, 20000 models) is counted here for this mod alone: the least the add-on would refuse.
 """
 from __future__ import annotations
 
 import hashlib
-import json
+import math
 import re
+import struct
 from pathlib import Path
 
-from .export import plain_name
-from .gov import decode, bake_stats, GovError
+from .export import plain_name, MAX_UNIT_ID, LENGTH_LEAST, LENGTH_MOST, REACH_LENGTHS, TOO_FAR, NO_LENGTH
+from .gov import decode, bake_stats, GovError, as_f32
 
 MAX_MODEL_FILE = 64 << 20
-MAX_MODTXT = 4 << 20
+MAX_MODTXT = 4 << 20            # a mod.txt (addon.cpp, read_one): a larger one is not read at all
+MAX_MANIFEST = 1 << 20          # a manifest.json (kManifestBytes)
+MAX_MANIFEST_MODELS = 512       # the models one manifest names (kManifestModels)
+MAX_LIST_UNITS = 4096           # the units of one mod.txt (rollingstock.h, kListUnits)
+MAX_COMPOSITION_ENTRIES = 128   # units in order in one composition (kCompositionEntries)
+MAX_COMPOSITION_COUNT = 1000    # how many of one unit an entry may ask for (kCompositionCount)
+LIBRARY_READ = 2 << 30          # files read, all packs together (kLibraryReadBytes): here, this mod's alone
+LIBRARY_KEPT = 1 << 30          # what is kept of them for the card (kLibraryKeptBytes): the same
+VERTEX_BYTES = 52               # one vertex as the add-on keeps it (ModelVertex)
 
 
 # ---------------------------------------------------------------- mod.txt
@@ -28,8 +45,28 @@ def _trim(s: str) -> str:
     return s.strip(" \t\r\n\v\f")
 
 
-def parse_mod_txt(text: str) -> dict:
-    """{"meta": {...ModMeta...}, "units": [{id, length, width, tags, name}], "sections": n}"""
+def _composition_sound(value: str) -> bool:
+    """Whether the add-on keeps this composition ("id,name,unit [least usual most],..."): no more than
+    128 units in order, and of none more than 1000 (rollingstock.h, flush)."""
+    parts = [t for t in (_trim(x) for x in value.split(",")) if t]
+    if len(parts) > MAX_COMPOSITION_ENTRIES + 2:
+        return False
+    for part in parts[2:]:
+        sp = part.find(" ")
+        lo, counted = 1, False
+        for w in (part[sp:].split(" ") if sp >= 0 else ()):
+            if w and w[0] in "0123456789" and not counted:
+                lo = min(int(re.match(r"[0-9]+", w).group()), 2 ** 31 - 1)   # its least: the first number after its name
+                counted = True
+        if lo > MAX_COMPOSITION_COUNT:
+            return False
+    return True
+
+
+def parse_mod_txt(text: str, id_bytes=None) -> dict:
+    """{"meta": {...ModMeta...}, "units": [{id, length, width, tags, name}], "left_out": {"units", "compositions"}}
+    id_bytes(id): how many bytes the id takes in the file (UTF-8 when not given)."""
+    id_bytes = id_bytes or (lambda t: len(t.encode("utf-8", errors="replace")))
     sections = []
     cur = None
     for raw in text.split("\n"):
@@ -49,10 +86,13 @@ def parse_mod_txt(text: str) -> dict:
             cur["kv"].append((_trim(line[:eq]), _trim(line[eq + 1:])))
     meta = {}
     units = []
+    left_out = {"units": 0, "compositions": 0}
     for sec in sections:
         if sec["name"].lstrip("﻿") == "ModMeta":
             for k, v in sec["kv"]:
                 meta[k] = v
+        if sec["name"] in ("TrainMultipleUnit", "Train"):
+            left_out["compositions"] += sum(1 for k, v in sec["kv"] if k.startswith("composition") and not _composition_sound(v))
         if sec["name"] != "TrainUnit":
             continue
         u = {"id": "", "length": 0.0, "width": 0.0, "tags": [], "name": "",
@@ -75,53 +115,212 @@ def parse_mod_txt(text: str) -> dict:
                 n = _number(v)
                 if n > 0:
                     u[k] = n
-        if u["id"] and u["length"] > 0:
-            units.append(u)
-    return {"meta": meta, "units": units}
+        if u["id"] and as_f32(u["length"]) > 0:    # (the add-on keeps the length in a float)
+            # an id too long, or a unit past as many as a list may hold, is left out (and counted)
+            if id_bytes(u["id"]) <= MAX_UNIT_ID and len(units) < MAX_LIST_UNITS:
+                units.append(u)
+            else:
+                left_out["units"] += 1
+    return {"meta": meta, "units": units, "left_out": left_out}
 
 
 def _number(s: str) -> float:
-    m = re.match(r"\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?", s)
+    """A number of a mod.txt as the add-on reads one (rollingstock.h, number): blanks, one +, then as
+    far as it makes a number; 0 where there is none, or one not finite or past a float's."""
+    s = s.lstrip(" \t")
+    if s[:1] == "+":
+        s = s[1:]
+    m = re.match(r"-?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?", s)
     try:
         v = float(m.group(0)) if m else 0.0
     except ValueError:
         v = 0.0
-    return v if v == v and abs(v) < 3.4e38 else 0.0
+    return v if v == v and abs(v) <= 3.0e38 else 0.0
 
 
 def read_mod_txt(path: Path) -> dict:
-    data = path.read_bytes()[:MAX_MODTXT]
+    """The mod.txt at `path` (parse_mod_txt), with "too_large": the add-on does not read a list of
+    more than 4 MB at all, so such a one has no units here either (its [ModMeta] is still told)."""
+    with open(path, "rb") as f:
+        data = f.read(MAX_MODTXT + 1)
+    too_large = len(data) > MAX_MODTXT
+    data = data[:MAX_MODTXT]
+    count = None
     try:
-        text = data.decode("utf-8")
+        text = data.decode("utf-8", errors="replace" if too_large else "strict")
     except UnicodeDecodeError:
         text = data.decode("cp1252", errors="replace")
-    return parse_mod_txt(text)
+        count = len     # (a byte a character)
+    out = parse_mod_txt(text, count)
+    out["too_large"] = too_large
+    if too_large:
+        out["units"] = []
+    return out
 
 
 # ---------------------------------------------------------------- the add-on's JSON
 
-def _strict_json(raw: bytes):
-    """Parse as the add-on's little JSON reader does: UTF-8, no byte order mark, no NaN/Infinity, the
-    first of duplicate keys wins. Raises ValueError with the reason."""
+_WS = re.compile(rb"[ \t\n\r]*")
+_NUMBER_CHARS = re.compile(rb"[+\-0-9.eE]+")
+_NUMBER = re.compile(rb"-?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+_NONZERO = re.compile(rb"[1-9]")
+_STRING_RUN = re.compile(rb'[^"\\]*')
+_ESCAPES = {ord("n"): 10, ord("t"): 9, ord("r"): 13, ord("b"): 8, ord("f"): 12}
+_HEX = {**{ord(c): i for i, c in enumerate("0123456789")}, **{ord(c): 10 + i for i, c in enumerate("abcdef")},
+        **{ord(c): 10 + i for i, c in enumerate("ABCDEF")}}
+JSON_DEPTH = 64
+
+
+def addon_json(raw: bytes):
+    """Parse as the add-on's little JSON reader does (src/vehicle_models.h, JsonParser), rule for
+    rule: only space, tab and line ends between values; at most 64 levels of nesting; a string ends
+    at the next unescaped quote, whatever bytes it holds; a number is the run of + - digits . e E,
+    read as far as it makes one (0 when it makes none, infinite when too large); true, false, null;
+    the first of duplicate keys wins; nothing may follow the value. Numbers come back as floats: one
+    out of a double's range is 0 when its exponent is negative and infinite otherwise (so the add-on
+    has it, also for a number written small without an exponent).
+    Raises ValueError with the reason."""
     if raw.startswith(b"\xef\xbb\xbf"):
         raise ValueError("it starts with a UTF-8 byte order mark (BOM), which the add-on's reader does not accept")
+    n = len(raw)
+    pos = 0
 
-    def first_wins(pairs):
-        out = {}
-        for k, v in pairs:
-            if k not in out:
-                out[k] = v
-        return out
+    def space():
+        nonlocal pos
+        pos = _WS.match(raw, pos).end()
 
-    def no_constants(name):
-        raise ValueError(f"{name} is not a number the add-on reads")
-    text = raw.decode("utf-8", errors="replace")
-    return json.loads(text, object_pairs_hook=first_wins, parse_constant=no_constants)
+    def string():
+        nonlocal pos
+        out = bytearray()
+        pos += 1
+        while True:
+            run = _STRING_RUN.match(raw, pos)
+            out += run.group()
+            pos = run.end()
+            if pos >= n:
+                raise ValueError("a string without its closing quote")
+            if raw[pos] == 0x22:
+                pos += 1
+                return out.decode("utf-8", errors="replace")
+            pos += 1
+            if pos >= n:
+                raise ValueError("a string without its closing quote")
+            x = raw[pos]
+            pos += 1
+            if x == 0x75:  # \uXXXX, as UTF-8 (a digit that is not hexadecimal counts as 0)
+                if n - pos < 4:
+                    raise ValueError("a string without its closing quote")
+                cp = 0
+                for h in raw[pos:pos + 4]:
+                    cp = cp * 16 + _HEX.get(h, 0)
+                pos += 4
+                if cp < 0x80:
+                    out.append(cp)
+                elif cp < 0x800:
+                    out += bytes((0xC0 | (cp >> 6), 0x80 | (cp & 63)))
+                else:
+                    out += bytes((0xE0 | (cp >> 12), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63)))
+            else:
+                out.append(_ESCAPES.get(x, x))
+
+    def value(depth):
+        nonlocal pos
+        if depth > JSON_DEPTH:
+            raise ValueError(f"it is nested more than {JSON_DEPTH} levels deep, which the add-on's reader does not accept")
+        space()
+        if pos >= n:
+            raise ValueError("it ends where a value should be")
+        c = raw[pos]
+        if c == 0x7B:  # {
+            pos += 1
+            out = {}
+            space()
+            if pos < n and raw[pos] == 0x7D:
+                pos += 1
+                return out
+            while True:
+                space()
+                if pos >= n or raw[pos] != 0x22:
+                    raise ValueError(f"a name in quotes is expected at byte {pos}")
+                key = string()
+                space()
+                if pos >= n or raw[pos] != 0x3A:
+                    raise ValueError(f"a colon is expected at byte {pos}")
+                pos += 1
+                item = value(depth + 1)
+                if key not in out:
+                    out[key] = item
+                space()
+                if pos < n and raw[pos] == 0x2C:
+                    pos += 1
+                    continue
+                if pos < n and raw[pos] == 0x7D:
+                    pos += 1
+                    return out
+                raise ValueError(f"a comma or }} is expected at byte {pos}")
+        if c == 0x5B:  # [
+            pos += 1
+            out = []
+            space()
+            if pos < n and raw[pos] == 0x5D:
+                pos += 1
+                return out
+            while True:
+                out.append(value(depth + 1))
+                space()
+                if pos < n and raw[pos] == 0x2C:
+                    pos += 1
+                    continue
+                if pos < n and raw[pos] == 0x5D:
+                    pos += 1
+                    return out
+                raise ValueError(f"a comma or ] is expected at byte {pos}")
+        if c == 0x22:
+            return string()
+        for word, v in ((b"true", True), (b"false", False), (b"null", None)):
+            if raw.startswith(word, pos):
+                pos += len(word)
+                return v
+        run = _NUMBER_CHARS.match(raw, pos)
+        if run is None:
+            raise ValueError(f"a value is expected at byte {pos}")
+        pos = run.end()
+        token = run.group()
+        if token[:1] == b"+":
+            token = token[1:]
+        num = _NUMBER.match(token)
+        if not num:
+            return 0.0
+        v = float(num.group())
+        if math.isinf(v) or (v == 0.0 and _NONZERO.search(re.split(rb"[eE]", num.group())[0])):
+            # (too large or too small for a double: which, the add-on tells by the exponent's sign)
+            e = re.search(rb"[eE]", token)
+            tiny = e is not None and token[e.end():e.end() + 1] == b"-"
+            return 0.0 if tiny else (-math.inf if token[:1] == b"-" else math.inf)
+        return v
+
+    root = value(0)
+    space()
+    if pos != n:
+        raise ValueError(f"something follows the JSON value at byte {pos}")
+    return root
 
 
 def _num(d, key, fallback):
     v = d.get(key) if isinstance(d, dict) else None
-    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else fallback
+    return float(v) if isinstance(v, float) else fallback
+
+
+def _f32(x: float) -> float:
+    """A double as the add-on keeps it in a float."""
+    try:
+        return struct.unpack("<f", struct.pack("<f", x))[0]
+    except OverflowError:
+        return math.copysign(math.inf, x)
+
+
+def _finite(x):
+    return x if isinstance(x, (int, float)) and math.isfinite(x) else None
 
 
 def _text(d, key):
@@ -135,35 +334,49 @@ def check_manifest(folder: Path, mod: str) -> dict:
     """Judge <folder>/nimby3d/manifest.json for the mod named `mod` (its Workshop item: the folder's
     name; "" for the game's own trains, whose source must be "builtin"), as the add-on would.
 
-    {"found": bool, "used": bool, "notes": [add-on log lines], "problems": [str], "models": [
-       {"unit_id", "used", "why", "lods": [{lod, file, triangles, ok, why}], "length_m", "width_m"}],
-     "source_workshop_id": str}"""
+    {"found": bool, "used": bool, "notes": [add-on log lines], "problems": [str] (why the add-on uses
+     nothing of this manifest), "warnings": [str] (entries it passes over while using the others),
+     "models": [{"unit_id", "used", "why", "lods": [{lod, file, triangles, ok, why}], "length_m", "width_m"}]
+     (those the add-on reads: the first 512 of the manifest), "source_workshop_id": str}"""
     nd = Path(folder) / "nimby3d"
-    out = {"found": False, "used": False, "notes": [], "problems": [], "models": [], "source_workshop_id": None}
+    out = {"found": False, "used": False, "notes": [], "problems": [], "warnings": [], "models": [], "source_workshop_id": None}
     man = nd / "manifest.json"
     if not man.is_file():
         return out
     out["found"] = True
-    label = mod or "the game's own trains"
+    who = mod or "game"
     try:
-        raw = man.read_bytes()
-        root = _strict_json(raw)
-    except (OSError, ValueError) as ex:
-        out["notes"].append(f"{label}: manifest.json is not JSON; not used")
+        with open(man, "rb") as f:
+            raw = f.read(MAX_MANIFEST + 1)
+    except OSError as ex:
+        # (a manifest that cannot be opened is no pack to the add-on: it says nothing of it)
+        out["problems"].append(f"manifest.json cannot be read as the add-on reads it: {ex.strerror or ex}")
+        return out
+    if len(raw) > MAX_MANIFEST:
+        out["notes"].append(f"{mod}: manifest.json is larger than a manifest is (1 MB); not used")
+        out["problems"].append("manifest.json is larger than 1 MB (1,048,576 bytes): the add-on does not read it")
+        return out
+    read_bytes = len(raw)   # files read so far (the add-on counts them over all packs: LIBRARY_READ)
+    try:
+        root = addon_json(raw)
+    except ValueError as ex:
+        out["notes"].append(f"{mod}: manifest.json is not JSON; not used")
         out["problems"].append(f"manifest.json cannot be read as the add-on reads it: {ex}")
         return out
     if not isinstance(root, dict):
-        out["notes"].append(f"{label}: manifest.json is not JSON; not used")
+        out["notes"].append(f"{mod}: manifest.json is not JSON; not used")
         out["problems"].append("manifest.json must hold a JSON object { ... }")
         return out
     if _num(root, "schema", 0) != 2 or _text(root, "native_format") != "GOV2":
-        out["notes"].append(f"{label}: a manifest of another schema or format; not used")
+        out["notes"].append(f"{mod}: a manifest of another schema or format; not used")
         out["problems"].append('the manifest must have "schema": 2 (a number) and "native_format": "GOV2"')
         return out
     source = _text(root, "source_workshop_id")
     out["source_workshop_id"] = source
     if (source != "builtin") if not mod else (source != mod):
-        out["notes"].append(f"{label}: the manifest is for {source or 'nothing named'}, not this; not used")
+        said = source.encode("utf-8", errors="replace")[:80].decode("utf-8", errors="replace") or "nothing named"
+        whose = mod or "the game's own trains"
+        out["notes"].append(f"{whose}: the manifest is for {said}, not this; not used")
         out["problems"].append(f'"source_workshop_id" is {source!r} but must be {"builtin" if not mod else mod!r}'
                                + ("" if not mod else " (the mod folder's name: its Workshop item number)"))
         return out
@@ -171,39 +384,64 @@ def check_manifest(folder: Path, mod: str) -> dict:
     if not isinstance(models, list):
         out["problems"].append('the manifest has no "models" list')
         return out
-    seen = set()
+    kept = set()        # the units whose model is kept: one named again keeps the first
+    kept_bytes = 0      # what the models kept take on the card (LIBRARY_KEPT)
     for i, mv in enumerate(models):
+        if i >= MAX_MANIFEST_MODELS:
+            out["notes"].append(f"{who}: more models than a manifest may name ({MAX_MANIFEST_MODELS}); the rest are not read")
+            out["warnings"].append(f"the manifest names {len(models)} models: the add-on reads the first {MAX_MANIFEST_MODELS} only")
+            break
         unit = _text(mv, "unit_id")
+        # (the numbers as the manifest has them, as the add-on judges them)
         length = _num(mv, "length_m", 0)
         vars_ = mv.get("variants") if isinstance(mv, dict) else None
-        rec = {"unit_id": unit, "used": False, "why": "", "lods": [], "length_m": length, "width_m": _num(mv, "width_m", 0)}
+        rec = {"unit_id": unit, "used": False, "why": "", "lods": [], "length_m": _finite(length), "width_m": _finite(_num(mv, "width_m", 0))}
         out["models"].append(rec)
-        if not unit or length <= 0 or not isinstance(vars_, list):
-            rec["why"] = "skipped without a word in the log: it needs unit_id, length_m above 0 and a variants list"
-            out["problems"].append(f"models[{i}] ({unit or 'no unit_id'}): {rec['why']}")
+        if not unit or len(unit.encode("utf-8", errors="replace")) > MAX_UNIT_ID or not length > 0 or not isinstance(vars_, list):
+            rec["why"] = "skipped without a word in the log: it needs unit_id (of at most 256 bytes), length_m above 0 and a variants list"
+            out["warnings"].append(f"models[{i}] ({unit[:80] or 'no unit_id'}): {rec['why']}")
             continue
-        good = True
-        why = ""
+        label = f"{who}/{unit}"
+        if unit in kept:
+            out["notes"].append(f"{label}: named again; the model read first is kept")
+            rec["why"] = "another model for this unit comes first in the manifest; this one is never drawn"
+            out["warnings"].append(f"{unit}: {rec['why']}")
+            continue
+        good, why = True, ""
+        if length < LENGTH_LEAST or length > LENGTH_MOST:
+            good, why = False, NO_LENGTH
+        elif read_bytes >= LIBRARY_READ:
+            good, why = False, f"the packs read before it are as much as is read ({LIBRARY_READ >> 20} MB)"
         lods = {}
-        for var in vars_:
-            lod = int(_num(var, "lod", -1))
+        given = set()
+        takes = 0
+        for var in (vars_ if good else ()):
+            level = _num(var, "lod", -1)
+            lod = int(level) if -1.0 < level < 3.0 else -1
             file = _text(var, "native_mesh")
             digest = _text(var, "native_sha256")
             entry = {"lod": lod, "file": file, "ok": False, "why": "", "triangles": None}
             rec["lods"].append(entry)
-            if lod < 0 or lod > 2 or not plain_name(file) or len(digest) != 64:
+            if lod < 0 or lod > 2 or not plain_name(file) or len(digest.encode("utf-8", errors="replace")) != 64:
                 good, why = False, "a variant without a level, a plain file name or a hash"
                 entry["why"] = why
                 break
+            if lod in given:    # (one file a level)
+                good, why = False, "a level of detail given twice"
+                entry["why"] = why
+                break
+            given.add(lod)
             path = nd / file
             try:
-                if path.stat().st_size > MAX_MODEL_FILE:
+                with open(path, "rb") as f:
+                    data = f.read(MAX_MODEL_FILE + 1)
+                if len(data) > MAX_MODEL_FILE:
                     raise OSError("larger than 64 MB")
-                data = path.read_bytes()
-            except OSError:
+            except (OSError, ValueError):
                 good, why = False, f"{file} cannot be read"
                 entry["why"] = why
                 break
+            read_bytes += len(data)
             if hashlib.sha256(data).hexdigest() != digest.lower():
                 good, why = False, f"{file} is not the file the manifest names (its hash differs)"
                 entry["why"] = why
@@ -217,6 +455,12 @@ def check_manifest(folder: Path, mod: str) -> dict:
                 entry["why"] = why
                 break
             st = bake_stats(gm)
+            del gm, data
+            takes += st["vertices"] * VERTEX_BYTES + st["triangles"] * 12
+            if st["reach_x"] > REACH_LENGTHS * length:
+                good, why = False, f"{file}: {TOO_FAR}"
+                entry["why"] = why
+                break
             entry.update(ok=True, triangles=st["triangles"], vertices=st["vertices"], door_vertices=st["door_vertices"], extent=st["extent"])
             lods[lod] = st
         count = (max(lods) + 1) if lods else 0
@@ -224,16 +468,16 @@ def check_manifest(folder: Path, mod: str) -> dict:
             for lv in range(count):
                 if lv not in lods or lods[lv]["vertices"] == 0:
                     good, why = False, "a level of detail is missing"
+        if good and count > 0 and kept_bytes + takes > LIBRARY_KEPT:
+            good, why = False, f"the models read before it fill the memory the models may take ({LIBRARY_KEPT >> 20} MB)"
         if not good or count == 0:
             rec["why"] = why or "no level of detail"
-            out["notes"].append(f"{mod or 'game'}/{unit}: not used ({why})")  # (the add-on's words, empty when no variant)
+            out["notes"].append(f"{label}: not used ({why})")  # (the add-on's words, empty when no variant)
             continue
-        if unit in seen:
-            rec["why"] = "another model for this unit comes first in the manifest; this one is never drawn"
-            out["problems"].append(f"{unit}: {rec['why']}")
-        seen.add(unit)
-        rec["used"] = unit not in [m["unit_id"] for m in out["models"][:-1] if m["used"]]
         tri = [lods[lv]["triangles"] if lv in lods else 0 for lv in range(3)]
-        out["notes"].append(f"{mod or 'game'}/{unit}: {count} levels, {tri[0]} / {tri[1] if count > 1 else 0} / {tri[2] if count > 2 else 0} triangles")
+        out["notes"].append(f"{label}: {count} levels, {tri[0]} / {tri[1] if count > 1 else 0} / {tri[2] if count > 2 else 0} triangles")
+        kept.add(unit)
+        kept_bytes += takes
+        rec["used"] = True
         out["used"] = True
     return out

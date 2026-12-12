@@ -31,6 +31,26 @@
 
 namespace n3d
 {
+// How much of the packs is read and kept. The packs this was written with: a manifest of 25 KB for 13
+// models, a model's three levels 1.4 MB for the GPU, its finest 13 thousand triangles, 13 m from its
+// middle at most. Far past that a pack is broken, or written to do harm: what a limit turns down is
+// not used and noted (VehicleLibrary::notes), and the vehicle keeps the generic model.
+constexpr size_t kManifestBytes = size_t(1) << 20;        // a manifest.json
+constexpr size_t kManifestModels = 512;                   // the models one manifest names
+constexpr size_t kModelIdBytes = 256;                     // a unit's id (rollingstock.h keeps none longer)
+constexpr double kModelLengthLeast = 0.1, kModelLengthMost = 1000.0; // a model's length_m (the car's sprite is that many model metres long: next to none would stretch it without end)
+constexpr float kGovReach = 500.f;                        // metres from the model's origin, a part's place and a vertex from its part's
+constexpr double kModelReachLengths = 2.0;                // how many times its length_m a model may reach from its middle, along its length (a model as long as it says reaches half)
+constexpr uint64_t kLibraryReadBytes = uint64_t(2) << 30; // files read, all packs together
+constexpr uint64_t kLibraryKeptBytes = uint64_t(1) << 30; // what is kept of them for the GPU, all packs together
+constexpr size_t kLibraryModels = 20000;                  // models kept, all packs together (the lists keep no more units: rollingstock.h, kStockUnits)
+constexpr size_t kLibraryNotes = 2000;
+// The triangles of the vehicles' own models in one picture (ModelBudget, below): each level of a model
+// may have a million, and 400 cars are drawn with models; that many - again for each shadow map - no
+// card draws in a frame's time, and one that gives up is the game's end. (400 cars at the finest level
+// of the heaviest pack above are 5 million: no picture of those packs is drawn otherwise for this.)
+constexpr uint64_t kModelFrameTriangles = 8000000;
+
 // Pick a resident LOD without assuming that LOD0 uploaded successfully. Prefer
 // the requested level, then cheaper geometry, then finer geometry. -1 means
 // keep the generic vehicle rather than suppressing it for an undrawable model.
@@ -374,6 +394,7 @@ inline bool gov_decode(const std::vector<uint8_t> &bytes, GovModel &m, std::stri
 		m.materials.push_back(a);
 	}
 	size_t total_v = 0, total_i = 0;
+	std::vector<std::array<float, 3>> origin(np); // each part's place: its parents' translations and its own (as bake_model adds them)
 	for (uint32_t i = 0; i < np && ok; ++i)
 	{
 		GovPart p;
@@ -383,6 +404,14 @@ inline bool gov_decode(const std::vector<uint8_t> &bytes, GovModel &m, std::stri
 			return fail("a parent after its child");
 		p.parent = parent == 0xffffffffu ? -1 : int32_t(parent);
 		for (float &f : p.t) f = f32();
+		// (finite is not enough: a part - or, below, a vertex - further off than any vehicle reaches is no
+		// vehicle's, and numbers near the largest a float holds do not survive being added up and scaled)
+		for (size_t k = 0; k < 3; ++k)
+		{
+			origin[i][k] = p.t[k] + (p.parent >= 0 ? origin[size_t(p.parent)][k] : 0.f);
+			if (ok && !(std::fabs(origin[i][k]) <= kGovReach))
+				return fail("a part too far from the model's origin");
+		}
 		if (m.version == 2)
 		{
 			p.role = text();
@@ -425,6 +454,8 @@ inline bool gov_decode(const std::vector<uint8_t> &bytes, GovModel &m, std::stri
 				const float nn = d[3] * d[3] + d[4] * d[4] + d[5] * d[5];
 				if (std::fabs(nn - 1) > 0.002f)
 					return fail("a normal that is not of unit length");
+				if (std::fabs(d[0]) > kGovReach || std::fabs(d[1]) > kGovReach || std::fabs(d[2]) > kGovReach)
+					return fail("a vertex too far from the model's origin");
 			}
 			q.idx.resize(ni);
 			for (uint32_t &k : q.idx)
@@ -552,24 +583,79 @@ class VehicleLibrary
 public:
 	std::vector<VehicleModel> models;
 	std::vector<std::string> notes; // what was found, and what was turned down and why
+	size_t notes_left_out = 0;      // ... and how many more notes there was no room for (kLibraryNotes)
+	uint64_t read_bytes = 0;        // files read so far, all packs together (no more than kLibraryReadBytes and a file)
+	uint64_t kept_bytes = 0;        // what the models kept take (no more than kLibraryKeptBytes)
 
 	// Reads one mod's nimby3d/manifest.json. `read(name, bytes)`: a file of the mod's nimby3d
 	// folder by its plain name. `mod`: the mod's Workshop item (its folder's name).
+	// A pack that cannot be read through (the memory ran out part way, or `read` threw) is left out
+	// whole, with a note: the packs read before it stay as they were, and those after it are read.
 	bool add_mod(const std::string &mod, const std::function<bool(const std::string &, std::vector<uint8_t> &)> &read)
+	{
+		const size_t models_before = models.size(), notes_before = notes.size();
+		const uint64_t kept_before = kept_bytes;
+		try
+		{
+			return read_mod(mod, read);
+		}
+		catch (...)
+		{
+			models.resize(models_before);
+			kept_bytes = kept_before;
+			if (notes.size() > notes_before)
+				notes.resize(notes_before); // (what was said of its models read so far no longer holds)
+			try
+			{
+				note((mod.empty() ? std::string("the game's own trains") : mod) + ": the pack could not be read through (out of memory?); not used");
+			}
+			catch (...)
+			{
+				++notes_left_out;
+			}
+			return false;
+		}
+	}
+
+	// the model for a unit of a mod, -1 if there is none
+	int32_t find(const std::string &mod, const std::string &unit) const
+	{
+		for (size_t i = 0; i < models.size(); ++i)
+			if (models[i].mod == mod && models[i].unit == unit)
+				return int32_t(i);
+		return -1;
+	}
+
+private:
+	void note(std::string s)
+	{
+		if (notes.size() < kLibraryNotes)
+			notes.push_back(std::move(s));
+		else
+			++notes_left_out;
+	}
+	bool read_mod(const std::string &mod, const std::function<bool(const std::string &, std::vector<uint8_t> &)> &read)
 	{
 		std::vector<uint8_t> raw;
 		if (!read("manifest.json", raw))
 			return false;
+		read_bytes += raw.size();
+		// (each value of a manifest takes some ninety bytes once read: megabytes of "0," took gigabytes)
+		if (raw.size() > kManifestBytes)
+		{
+			note(mod + ": manifest.json is larger than a manifest is (1 MB); not used");
+			return false;
+		}
 		JsonValue root;
 		JsonParser jp(reinterpret_cast<const char *>(raw.data()), raw.size());
 		if (!jp.parse(root) || root.kind != JsonValue::object_v)
 		{
-			notes.push_back(mod + ": manifest.json is not JSON; not used");
+			note(mod + ": manifest.json is not JSON; not used");
 			return false;
 		}
 		if (root.number("schema", 0) != 2 || root.text("native_format") != "GOV2")
 		{
-			notes.push_back(mod + ": a manifest of another schema or format; not used");
+			note(mod + ": a manifest of another schema or format; not used");
 			return false;
 		}
 		// a Workshop item's pack names that item; the pack for the game's own trains (in
@@ -577,28 +663,65 @@ public:
 		const std::string source = root.text("source_workshop_id");
 		if (mod.empty() ? source != "builtin" : source != mod)
 		{
-			notes.push_back((mod.empty() ? std::string("the game's own trains") : mod) + ": the manifest is for " + (source.empty() ? std::string("nothing named") : source) + ", not this; not used");
+			note((mod.empty() ? std::string("the game's own trains") : mod) + ": the manifest is for " + (source.empty() ? std::string("nothing named") : source.substr(0, 80)) + ", not this; not used");
 			return false;
 		}
 		const JsonValue *list = root.get("models");
 		if (list == nullptr || list->kind != JsonValue::array_v)
 			return false;
 		int added = 0;
+		size_t named = 0;
 		for (const JsonValue &mv : list->items)
 		{
+			if (++named > kManifestModels)
+			{
+				note((mod.empty() ? std::string("game") : mod) + ": more models than a manifest may name (" + std::to_string(kManifestModels) + "); the rest are not read");
+				break;
+			}
 			VehicleModel vm;
 			vm.mod = mod;
 			vm.unit = mv.text("unit_id");
-			vm.length_m = float(mv.number("length_m", 0));
-			vm.width_m = float(mv.number("width_m", 0));
+			// (the numbers as the manifest has them: one too large for a float has no conversion to one)
+			const double length = mv.number("length_m", 0), width = mv.number("width_m", 0);
 			const JsonValue *vars = mv.get("variants");
-			if (vm.unit.empty() || vm.length_m <= 0 || vars == nullptr || vars->kind != JsonValue::array_v)
+			if (vm.unit.empty() || vm.unit.size() > kModelIdBytes || !(length > 0) || vars == nullptr || vars->kind != JsonValue::array_v)
 				continue;
+			const std::string label = (mod.empty() ? std::string("game") : mod) + "/" + vm.unit;
+			if (find(mod, vm.unit) >= 0)
+			{
+				note(label + ": named again; the model read first is kept");
+				continue;
+			}
 			bool good = true;
 			std::string why;
-			for (const JsonValue &var : vars->items)
+			if (length < kModelLengthLeast || length > kModelLengthMost)
 			{
-				const int lod = int(var.number("lod", -1));
+				good = false;
+				why = "a length_m that is no vehicle's";
+			}
+			else if (models.size() >= kLibraryModels)
+			{
+				// (each model named is looked for among those kept: without an end to them, that alone would take hours)
+				good = false;
+				why = "as many models are kept as there may be (" + std::to_string(kLibraryModels) + ")";
+			}
+			else if (read_bytes >= kLibraryReadBytes)
+			{
+				good = false;
+				why = "the packs read before it are as much as is read (" + std::to_string(kLibraryReadBytes >> 20) + " MB)";
+			}
+			else
+			{
+				vm.length_m = float(length);
+				vm.width_m = width > 0 && width <= kModelLengthMost ? float(width) : 0.f;
+			}
+			bool given[3] = { false, false, false };
+			for (size_t v = 0; good && v < vars->items.size(); ++v)
+			{
+				const JsonValue &var = vars->items[v];
+				// (asked before it is made an int: a number too large for one has no conversion either)
+				const double level = var.number("lod", -1);
+				const int lod = level > -1.0 && level < 3.0 ? int(level) : -1;
 				const std::string file = var.text("native_mesh"), sum = var.text("native_sha256");
 				if (lod < 0 || lod > 2 || !plain_name(file) || sum.size() != 64)
 				{
@@ -606,6 +729,15 @@ public:
 					why = "a variant without a level, a plain file name or a hash";
 					break;
 				}
+				// (one file a level: each is read, checked and built in full, and a manifest could name
+				// thousands for the same level)
+				if (given[lod])
+				{
+					good = false;
+					why = "a level of detail given twice";
+					break;
+				}
+				given[lod] = true;
 				std::vector<uint8_t> bytes;
 				if (!read(file, bytes))
 				{
@@ -613,6 +745,7 @@ public:
 					why = file + " cannot be read";
 					break;
 				}
+				read_bytes += bytes.size();
 				if (sha256_hex(bytes.data(), bytes.size()) != lower(sum))
 				{
 					good = false;
@@ -628,6 +761,14 @@ public:
 					break;
 				}
 				bake_model(gm, vm.lods[lod]);
+				// (the car's sprite is taken to be length_m model metres long: a model reaching many times
+				// further is drawn that many cars long - the models there are reach half their length_m)
+				if (double(std::fmax(std::fabs(vm.lods[lod].x0), std::fabs(vm.lods[lod].x1))) > kModelReachLengths * length)
+				{
+					good = false;
+					why = file + ": the model reaches more than " + std::to_string(int(kModelReachLengths)) + " times its length_m from its middle";
+					break;
+				}
 				vm.lod_count = std::max(vm.lod_count, lod + 1);
 			}
 			// every level up to the coarsest must be there
@@ -637,31 +778,33 @@ public:
 					good = false;
 					why = "a level of detail is missing";
 				}
+			// (the models stay in memory for as long as the game runs, whether or not their trains are in
+			// the save: all the packs together no more than kLibraryKeptBytes)
+			uint64_t takes = 0;
+			for (const ModelLod &l : vm.lods)
+				takes += uint64_t(l.verts.size()) * sizeof(ModelVertex) + uint64_t(l.idx.size()) * sizeof(uint32_t);
+			if (good && vm.lod_count > 0 && kept_bytes + takes > kLibraryKeptBytes)
+			{
+				good = false;
+				why = "the models read before it fill the memory the models may take (" + std::to_string(kLibraryKeptBytes >> 20) + " MB)";
+			}
 			if (!good || vm.lod_count == 0)
 			{
-				notes.push_back((mod.empty() ? std::string("game") : mod) + "/" + vm.unit + ": not used (" + why + ")");
+				note(label + ": not used (" + why + ")");
 				continue;
 			}
-			char line[200];
-			snprintf(line, sizeof(line), "%s/%s: %d levels, %u / %u / %u triangles", mod.empty() ? "game" : mod.c_str(), vm.unit.c_str(), vm.lod_count, vm.lods[0].triangles,
+			// (the names whole: in a buffer of 200 bytes a mod in a folder with a long name lost the rest of its line)
+			char line[96];
+			snprintf(line, sizeof(line), ": %d levels, %u / %u / %u triangles", vm.lod_count, vm.lods[0].triangles,
 				vm.lod_count > 1 ? vm.lods[1].triangles : 0u, vm.lod_count > 2 ? vm.lods[2].triangles : 0u);
-			notes.push_back(line);
+			note(label + line);
 			models.push_back(std::move(vm));
+			kept_bytes += takes;
 			++added;
 		}
 		return added > 0;
 	}
 
-	// the model for a unit of a mod, -1 if there is none
-	int32_t find(const std::string &mod, const std::string &unit) const
-	{
-		for (size_t i = 0; i < models.size(); ++i)
-			if (models[i].mod == mod && models[i].unit == unit)
-				return int32_t(i);
-		return -1;
-	}
-
-private:
 	static bool plain_name(const std::string &f)
 	{
 		if (f.empty() || f.size() > 128 || f[0] == '.')
@@ -702,6 +845,49 @@ private:
 			if (c >= 'A' && c <= 'Z')
 				c = char(c - 'A' + 'a');
 		return s;
+	}
+};
+
+// ---------------------------------------------------------------- how much of them a picture draws
+// Of a model's levels on the card (`resident`: a bit each), the one of fewest triangles; -1 if none is.
+inline int cheapest_model_lod(const VehicleModel &vm, unsigned resident)
+{
+	int best = -1;
+	for (int l = 0; l < vm.lod_count && l < 3; ++l)
+		if ((resident & (1u << l)) != 0 && (best < 0 || vm.lods[l].triangles < vm.lods[best].triangles))
+			best = l;
+	return best;
+}
+
+// One picture's triangles, shared out among the cars drawn with their own models (kModelFrameTriangles).
+// First every such car is let in (admit) as long as its cheapest level still has room: one turned away
+// keeps the generic model. Then each car let in, in the same order, is given its level (level): the
+// one asked for where there is room for it beside the cheapest of each car still to come, else its
+// cheapest. So no picture has more than `most`, and one whose cars all have room at the levels asked
+// for - every picture of the packs there are - is drawn as if there were no limit.
+struct ModelBudget
+{
+	uint64_t most = kModelFrameTriangles;
+	uint64_t held = 0;  // kept back for the cars let in and not yet given their level: each one's cheapest
+	uint64_t given = 0; // of the cars given their level
+	bool admit(const VehicleModel &vm, unsigned resident)
+	{
+		const int cheap = cheapest_model_lod(vm, resident);
+		if (cheap < 0 || held + vm.lods[cheap].triangles > most)
+			return false;
+		held += vm.lods[cheap].triangles;
+		return true;
+	}
+	// `wanted`: a level on the card (resident_model_lod). -1 if none is.
+	int level(const VehicleModel &vm, unsigned resident, int wanted)
+	{
+		const int cheap = cheapest_model_lod(vm, resident);
+		if (cheap < 0 || wanted < 0 || wanted > 2)
+			return -1;
+		held -= std::min<uint64_t>(held, vm.lods[cheap].triangles); // (its own share is given out now)
+		const int l = given + held + vm.lods[wanted].triangles <= most ? wanted : cheap;
+		given += vm.lods[l].triangles;
+		return l;
 	}
 };
 } // namespace n3d

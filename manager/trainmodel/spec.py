@@ -61,6 +61,15 @@ def _isnum(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
+def is_network_path(path) -> bool:
+    """A path Windows looks for on another computer or in a device namespace (\\\\server\\share,
+    //server/share, \\\\?\\..., \\\\.\\..., \\??\\...). Such a path is never opened or even looked at: a
+    spec that came with a mod must not be able to make this program call out to a computer of its
+    author's choosing. (A share mapped to a drive letter is an ordinary path.)"""
+    t = str(path).replace("/", "\\")
+    return t.startswith("\\\\") or t.startswith("\\??\\")
+
+
 class Checker:
     def __init__(self):
         self.errors = []
@@ -172,7 +181,10 @@ def normalized(spec: dict) -> dict:
     s.setdefault("version", 1)
     s.setdefault("label", s.get("unit_id", ""))
     m = s.setdefault("materials", {})
-    if isinstance(m, dict):
+    # (an imported model has its file's materials only: a standard key filled in here would repaint
+    # the file's material of the same name, e.g. "Steel")
+    imported = isinstance(s.get("body"), dict) and s["body"].get("style") == "import"
+    if isinstance(m, dict) and not imported:
         for k in mats.STANDARD_KEYS:
             if k not in m:
                 m[k] = copy.deepcopy(DEFAULT_MATERIALS[k])
@@ -245,12 +257,19 @@ def validate(spec) -> dict:
         ck.err("unit_id", "is missing: it must be the id= of the [TrainUnit] in the mod's mod.txt",
                "缺少：须与模组 mod.txt 中 [TrainUnit] 的 id= 完全一致")
     elif uid != uid.strip() or len(uid) > 64 or any(ord(ch) < 32 for ch in uid):
+        # (64 characters are 256 bytes at most: the longest id the add-on keeps, rollingstock.h kUnitIdBytes)
         ck.err("unit_id", "must not start or end with spaces, hold control characters or be longer than 64 characters",
                "首尾不能有空格，不能含控制字符，长度不超过 64")
     ck.choice(s, "kind", "kind", KINDS)
-    length = ck.num(s, "length", "length", 2, 60)
-    width = ck.num(s, "width", "width", 1.5, 4.5)
-    ck.num(s, "height", "height", 1.5, 7.5)
+    if s["body"].get("style") == "import":
+        # (the file's own sizes, nothing is built from them: a 1 m coupler unit is a model as any other)
+        length = ck.num(s, "length", "length", 0.1, 60)
+        width = ck.num(s, "width", "width", 0.1, 4.5)
+        ck.num(s, "height", "height", 0, 100, required=False, lo_open=True)
+    else:
+        length = ck.num(s, "length", "length", 2, 60)
+        width = ck.num(s, "width", "width", 1.5, 4.5)
+        ck.num(s, "height", "height", 1.5, 7.5)
     if not isinstance(s.get("label", ""), str):
         ck.err("label", "must be text", "须为文字")
     keys = _check_materials(ck, s)
@@ -459,7 +478,7 @@ def _check_carbody(ck, s, keys, level):
     if isinstance(wf, dict):
         ck.num(wf, "border", "window_frame.border", .005, .2, required=False)
         ck.num(wf, "glass_inset", "window_frame.glass_inset", 0, .1, required=False)
-        ck.num(wf, "reveal", "window_frame.reveal", 0, .3, required=False)
+        ck.num(wf, "reveal", "window_frame.reveal", .002, .3, required=False)
     else:
         ck.err("window_frame", "must be an object { ... }", "须为对象 { ... }")
     d = s.get("doors")
@@ -556,7 +575,7 @@ def _check_carbody(ck, s, keys, level):
             else:
                 ck.nums(ch, "rows", "cab.chevrons.rows", lo=0, hi=top)
                 for k in ("half_width", "rise", "height"):
-                    ck.num(ch, k, f"cab.chevrons.{k}", 0, hw, lo_open=True)
+                    ck.num(ch, k, f"cab.chevrons.{k}", .005, hw)
                 ck.paint(ch, "paint", "cab.chevrons.paint", keys, required=False, default="primary")
         hn = cab.get("horns")
         if hn is not None:
@@ -581,25 +600,28 @@ def _check_carbody(ck, s, keys, level):
         gends = ck.choice(g, "ends", "gangway.ends", GANGWAY_ENDS)
         if gends and gends != "none":
             ck.num(g, "center_y", "gangway.center_y", 0, top)
-            ck.num(g, "height", "gangway.height", 0, top, lo_open=True)
-            ck.num(g, "width", "gangway.width", 0, W, lo_open=True)
-            ck.num(g, "depth", "gangway.depth", 0, 1, lo_open=True)
-            for sub, fields in (("door", ("center_y", "height", "width", "thickness", "offset")), ("window", ("y0", "y1", "half_width", "offset"))):
+            ck.num(g, "height", "gangway.height", .01, top)
+            ck.num(g, "width", "gangway.width", .01, W)
+            ck.num(g, "depth", "gangway.depth", .005, 1)
+            # (positions from -1; sizes from a few millimetres: a box or a pane of no size cannot be built)
+            for sub, fields in (("door", (("center_y", -1), ("height", .005), ("width", .005), ("thickness", .002), ("offset", -1))),
+                                ("window", (("y0", -1), ("y1", -1), ("half_width", .005), ("offset", -1)))):
                 v = g.get(sub)
                 if v is None:
                     continue
                 if not isinstance(v, dict):
                     ck.err(f"gangway.{sub}", "must be an object or null", "须为对象或 null")
                     continue
-                for k in fields:
-                    ck.num(v, k, f"gangway.{sub}.{k}", -1, 7.5)
+                got = [ck.num(v, k, f"gangway.{sub}.{k}", lo, 7.5) for k, lo in fields]
+                if sub == "window" and None not in got and v["y1"] - v["y0"] < .005:
+                    ck.err("gangway.window", "y1 must be above y0", "y1 须高于 y0")
     lg = s.get("logo")
     if not isinstance(lg, dict):
         ck.err("logo", "must be an object { ... }", "须为对象 { ... }")
     elif ck.choice(lg, "type", "logo.type", LOGOS) == "go":
         ck.num(lg, "x", "logo.x", -half, half)
         ck.num(lg, "y", "logo.y", 0, top)
-        ck.num(lg, "scale", "logo.scale", 0, 3, lo_open=True)
+        ck.num(lg, "scale", "logo.scale", .01, 3)
         ck.num(lg, "offset", "logo.offset", 0, .5, required=False)
     rb = s.get("side_ribs")
     if not isinstance(rb, dict):
@@ -646,12 +668,57 @@ def _check_carbody(ck, s, keys, level):
     I = s["interior"]
     layout = ck.choice(I, "layout", "interior.layout", LAYOUTS)
     if layout == "single":
-        ck.num(I, "floor_y", "interior.floor_y", .2, top - 1, required=False)
-        ck.num(I, "ceiling_y", "interior.ceiling_y", .5, top, required=False)
+        fy = ck.num(I, "floor_y", "interior.floor_y", .2, top - 1, required=False, default=1.15)
+        cy = ck.num(I, "ceiling_y", "interior.ceiling_y", .5, top, required=False)
+        if None not in (fy, cy) and cy - fy < .5:
+            ck.err("interior.ceiling_y", f"must be at least 0.5 m above the floor (floor_y, {fy})", f"须比地板（floor_y，{fy}）高至少 0.5 米")
         ck.num(I, "seat_pitch", "interior.seat_pitch", .5, 3, required=False)
         ck.num(I, "aisle", "interior.aisle", .2, 2, required=False)
-    elif layout == "bilevel" and I.get("bilevel") is not None and not isinstance(I.get("bilevel"), dict):
-        ck.err("interior.bilevel", "must be an object of overrides { ... }", "须为覆盖项对象 { ... }")
+    elif layout == "bilevel" and I.get("bilevel") is not None:
+        if not isinstance(I.get("bilevel"), dict):
+            ck.err("interior.bilevel", "must be an object of overrides { ... }", "须为覆盖项对象 { ... }")
+        else:
+            _check_bilevel(ck, I["bilevel"])
+
+
+_BILEVEL_SIZES = ("length", "width", "thickness", "depth", "radius", "rise", "pitch")
+_BILEVEL_FIXED = ("a", "b", "size")
+
+
+def _check_bilevel(ck, over):
+    """interior.bilevel: overrides of interior.BILEVEL, each of the kind of the value it replaces."""
+    from .interior import BILEVEL
+
+    def one(v, ref, path, key):
+        if key == "count":
+            if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 200:
+                ck.err(path, "must be a whole number from 0 to 200", "须为 0 到 200 的整数")
+        elif isinstance(ref, list):
+            fixed = len(ref) if key in _BILEVEL_FIXED else None
+            if not isinstance(v, list) or not all(_isnum(x) and abs(x) <= 1000 for x in v) or len(v) > 16 or (fixed is not None and len(v) != fixed):
+                ck.err(path, f"must be {fixed} numbers" if fixed else "must be a list of at most 16 numbers", f"须为 {fixed} 个数" if fixed else "须为最多 16 个数的列表")
+            elif key == "size" and min(v) < .001:
+                ck.err(path, "every size must be at least 0.001", "每个尺寸须不小于 0.001")
+        elif not _isnum(v) or abs(v) > 1000:
+            ck.err(path, "must be a number (between -1000 and 1000)", "须为数字（-1000 到 1000 之间）")
+        elif key in _BILEVEL_SIZES and v < .001:
+            ck.err(path, f"must be at least 0.001 (it is {v})", f"须不小于 0.001（现为 {v}）")
+    for k, ref in BILEVEL.items():
+        if k not in over:
+            continue
+        v, path = over[k], f"interior.bilevel.{k}"
+        if not isinstance(ref, dict):
+            one(v, ref, path, k)
+        elif v is not None and not isinstance(v, dict):
+            ck.err(path, "must be an object { ... }", "须为对象 { ... }")
+        elif v:
+            before = len(ck.errors)
+            for kk, rr in ref.items():
+                if kk in v:
+                    one(v[kk], rr, f"{path}.{kk}", kk)
+            merged = {**ref, **v}
+            if len(ck.errors) == before and ((k == "poles" and abs(merged["y1"] - merged["y0"]) < .001) or (k == "stair_rails" and merged["a"] == merged["b"])):
+                ck.err(path, "its two ends are the same point", "两端是同一个点")
 
 
 def _check_hood(ck, s, keys):
@@ -733,15 +800,21 @@ def _check_import(ck, s):
             ck.err(p, "must be the path of a .glb file" + (" (LOD0 is required)" if i == 0 else ""), "须为 .glb 文件路径" + ("（LOD0 必须有）" if i == 0 else ""))
             continue
         import os
-        if not os.path.isfile(f):
+        if is_network_path(f):
+            ck.err(p, "is on another computer (a network path): copy the file to this computer first", "是网络路径（在另一台电脑上）：请先把文件复制到本机")
+        elif not os.path.isfile(f):
             ck.err(p, f"the file {f} cannot be found", f"找不到文件 {f}")
         elif not f.lower().endswith(".glb"):
             ck.warn(p, "is not a .glb file", "不是 .glb 文件")
     ck.num(imp, "scale", "import.scale", 0, 1000, required=False, lo_open=True)
     ck.flag(imp, "turn", "import.turn")
     off = imp.get("offset")
-    if off is not None and (not isinstance(off, list) or len(off) != 3 or not all(_isnum(v) for v in off)):
-        ck.err("import.offset", "must be 3 numbers [x, y, z]", "须为 3 个数 [x, y, z]")
+    if off is not None and (not isinstance(off, list) or len(off) != 3 or not all(_isnum(v) and abs(v) <= 1000 for v in off)):
+        ck.err("import.offset", "must be 3 numbers [x, y, z] (each between -1000 and 1000)", "须为 3 个数 [x, y, z]（各在 -1000 到 1000 之间）")
+    for k in ("lod1_cell", "lod2_cell"):
+        cell = ck.num(imp, k, f"import.{k}", 0, 10, required=False)
+        if cell is not None and 0 < cell < .001:
+            ck.err(f"import.{k}", "must be 0 (vertices are not merged) or at least 0.001", "须为 0（不合并顶点）或不小于 0.001")
     ck.flag(imp, "lod2_drop_interior", "import.lod2_drop_interior")
     ck.num(imp, "lod1_drop_below", "import.lod1_drop_below", 0, 10, required=False)
     ck.num(imp, "lod2_drop_below", "import.lod2_drop_below", 0, 10, required=False)
@@ -760,7 +833,20 @@ def _point(ck, v, path, n=3):
     if not isinstance(v, list) or len(v) != n or not all(_isnum(x) for x in v):
         ck.err(path, f"must be {n} numbers", f"须为 {n} 个数")
         return False
+    if any(abs(x) > 500 for x in v):
+        # (the add-on refuses a model with a vertex further than 500 m from its part: vehicle_models.h, kGovReach)
+        ck.err(path, "each number must be between -500 and 500 (metres): the add-on takes nothing further from a model's origin",
+               "每个数须在 -500 到 500（米）之间：附加组件不接受离模型原点更远的东西")
+        return False
     return True
+
+
+def _area(a, b, c):
+    """Twice the area of the triangle a, b, c."""
+    e1 = [b[k] - a[k] for k in range(3)]
+    e2 = [c[k] - a[k] for k in range(3)]
+    n = (e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0])
+    return math.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2])
 
 
 def _check_details(ck, items, path, keys, in_side):
@@ -792,22 +878,21 @@ def _check_details(ck, items, path, keys, in_side):
                 ck.err(p + ".size", "every size must be more than 0", "每个尺寸须大于 0")
         elif t == "cylinder":
             _point(ck, it.get("center"), p + ".center")
-            ck.num(it, "radius", p + ".radius", 0, 5, lo_open=True)
-            ck.num(it, "length", p + ".length", 0, 60, lo_open=True)
+            ck.num(it, "radius", p + ".radius", .001, 5)
+            ck.num(it, "length", p + ".length", .001, 60)
             ck.choice(it, "axis", p + ".axis", ("x", "y", "z"), required=False, default="z")
             if it.get("sides") is not None and not (isinstance(it["sides"], int) and 3 <= it["sides"] <= 64):
                 ck.err(p + ".sides", "must be a whole number from 3 to 64", "须为 3 到 64 的整数")
         elif t == "bar":
-            if _point(ck, it.get("a"), p + ".a") and _point(ck, it.get("b"), p + ".b") and it["a"] == it["b"]:
-                ck.err(p, "a and b must be different points", "a 与 b 须为不同的点")
-            ck.num(it, "radius", p + ".radius", 0, 2, lo_open=True, required=False)
+            if _point(ck, it.get("a"), p + ".a") and _point(ck, it.get("b"), p + ".b") and math.dist(it["a"], it["b"]) < .001:
+                ck.err(p, "a and b must be different points (at least 1 mm apart)", "a 与 b 须为不同的点（相距至少 1 毫米）")
+            ck.num(it, "radius", p + ".radius", .001, 2, required=False)
         elif t in ("face", "aperture"):
             pts = it.get("points")
             if not isinstance(pts, list) or len(pts) < 3:
                 ck.err(p + ".points", "needs at least 3 points [x, y, z]", "至少需要 3 个点 [x, y, z]")
-            else:
-                for j, pt in enumerate(pts):
-                    _point(ck, pt, f"{p}.points[{j}]")
+            elif all([_point(ck, pt, f"{p}.points[{j}]") for j, pt in enumerate(pts)]) and _area(pts[0], pts[1], pts[2]) < 1e-6:
+                ck.err(p + ".points", "the first three points must not lie on one line (they make the surface's plane)", "前三个点不能在一条直线上（它们确定这个面的平面）")
             _point(ck, it.get("normal"), p + ".normal")
             if t == "aperture":
                 _check_holes(ck, it.get("holes", []), p + ".holes")
@@ -856,7 +941,7 @@ def _check_details(ck, items, path, keys, in_side):
             ck.num(it, "x", p + ".x", -60, 60)
             ck.num(it, "y", p + ".y", 0, 8)
             ck.num(it, "z", p + ".z", 0, 5)
-            ck.num(it, "scale", p + ".scale", 0, 3, lo_open=True, required=False)
+            ck.num(it, "scale", p + ".scale", .01, 3, required=False)
         elif t in ("slope_aperture", "slope_face"):
             sl = ck.obj(it, "slope", p + ".slope")
             if sl:
@@ -1129,6 +1214,14 @@ def arrange(spec: dict, doors_per_side: int | None = None, window_width: float |
             centers = [q(a + (b - a) * k / (n - 1)) for k in range(n)]
         d["centers"] = centers
         d.setdefault("width", dw)
+        if "y0" not in d or "y1" not in d:
+            # (a spec that had no doors, such as the box-cab locomotive: from the floor up, within the side wall)
+            prof = s["body"].get("profile") or []
+            widest = max(lv["w"] for lv in prof)
+            wall = [lv["y"] for lv in prof if lv["w"] == widest]
+            y0 = d.get("y0", (s.get("interior") or {}).get("floor_y", ci.get("floor", wall[0])))
+            y1 = d.get("y1", q(min(y0 + 1.9, max(wall[-1], y0 + .5))))
+            d["y0"], d["y1"] = y0, y1
     else:
         d["centers"] = []
     ww = window_width or 1.2

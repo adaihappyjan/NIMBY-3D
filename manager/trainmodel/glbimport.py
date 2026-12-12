@@ -28,6 +28,11 @@ window and its alpha is below 1.
 The model must be in metres, +X the front, +Y up, +Z right, the origin at the middle of the vehicle on
 the rail head (Blender: front along +X, top along +Z, the right side towards -Y; export glTF 2.0 with
 +Y Up). check() says where an import breaks these rules.
+
+A file is data from anywhere (a mod may bring one): whatever is wrong with it ends in a GlbError that
+says what, never in another exception, and no more is read than the add-on could draw (MAX_* below),
+so a few hundred bytes cannot ask for gigabytes or for hours. Compressed files (Draco, meshopt) are
+named as such: this reader has no decoder for them.
 """
 from __future__ import annotations
 
@@ -44,24 +49,92 @@ from pathlib import Path
 
 from .geometry import Model
 from . import materials as mats
+from .spec import is_network_path
 
 MAX_GLB = 300 << 20
+MAX_JSON = 32 << 20
+# The add-on's own limits per model (src/vehicle_models.h): what is over them could never be drawn, so
+# it is refused while reading rather than built first.
+MAX_PARTS = 4096
+MAX_MATERIALS = 256
+MAX_VERTICES = 1000000
+MAX_INDICES = 3000000
+MAX_NODES = 65536
+MAX_DOOR_LEAVES = 512
+MAX_PRIMITIVES = 262144     # primitives looked at in one file, drawn or not
+MAX_CHUNKS = 64             # parts of the GLB container (a GLB has two)
+MAX_WARNINGS = 200
+MAX_NAME = 200      # bytes of a part's or a material's name (GOV2 takes 4096, a spec's material name 200)
 GLB_MAGIC = 0x46546C67
 JSON_CHUNK = 0x4E4F534A
 BIN_CHUNK = 0x004E4942
 COMP = {5120: ("b", 1), 5121: ("B", 1), 5122: ("h", 2), 5123: ("H", 2), 5125: ("I", 4), 5126: ("f", 4)}
 NCOMP = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT2": 4, "MAT3": 9, "MAT4": 16}
 NORM_DIV = {"b": 127.0, "B": 255.0, "h": 32767.0, "H": 65535.0}
+INDEX_TYPES = (5121, 5123, 5125)
 RIG_KEYS = ("role", "detail", "slide_axis", "travel_m", "side", "animation_ready", "open_seconds", "close_seconds", "rotation_axis", "radius_m")
 RIG_ROLES = ("door_leaf", "bogie", "wheelset", "coupler", "vehicle_root")
+# the bindings each role has (a binding on a part of another role means nothing, and is left out)
+ROLE_KEYS = {"door_leaf": ("slide_axis", "travel_m", "side", "animation_ready", "open_seconds", "close_seconds"),
+             "bogie": ("rotation_axis",), "wheelset": ("rotation_axis", "radius_m")}
+COMPRESSION = {"KHR_draco_mesh_compression": "Draco", "EXT_meshopt_compression": "meshopt", "KHR_meshopt_compression": "meshopt"}
+# extensions a file may require without changing how its meshes are stored
+PLAIN_EXTENSIONS = ("KHR_mesh_quantization", "KHR_lights_punctual", "KHR_xmp_json_ld", "KHR_animation_pointer")
+PLAIN_EXTENSION_FAMILIES = ("KHR_materials_", "KHR_texture_", "EXT_texture_")
 
 
 class GlbError(ValueError):
-    pass
+    """A file that cannot be imported: str() says why in English, .zh in Chinese."""
+
+    def __init__(self, message, zh=None):
+        super().__init__(message)
+        self.zh = zh or None
 
 
 def _msg(en, zh, **kw):
     return {"en": en.format(**kw), "zh": zh.format(**kw)}
+
+
+def _real(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _reals(v, n):
+    return isinstance(v, list) and len(v) == n and all(_real(x) for x in v)
+
+
+def _index(v, n):
+    return isinstance(v, int) and not isinstance(v, bool) and 0 <= v < n
+
+
+def _objects(doc, key):
+    v = doc.get(key)
+    if v is None:
+        return []
+    if not isinstance(v, list) or not all(isinstance(x, dict) for x in v):
+        raise GlbError(f'the file\'s "{key}" is not a list of objects: not a glTF 2.0 file', f'文件里的 "{key}" 不是对象列表：不是 glTF 2.0 文件')
+    return v
+
+
+def _text(v, limit=MAX_NAME):
+    """A name as GOV2 can hold it: text that encodes as UTF-8, of at most `limit` bytes ("" for anything else)."""
+    if not isinstance(v, str):
+        return ""
+    try:
+        b = v.encode("utf-8")
+    except UnicodeEncodeError:
+        b = v.encode("utf-8", errors="replace")
+        v = b.decode("utf-8")
+    if len(b) > limit:
+        v = b[:limit].decode("utf-8", errors="ignore")
+    return v
+
+
+def _compressed(name):
+    kind = COMPRESSION[name]
+    return GlbError(f"the file's meshes are compressed with {kind} ({name}), which this importer cannot read: export it again without "
+                    "compression (Blender's glTF export: untick Compression under Data)",
+                    f"文件的网格用 {kind}（{name}）压缩了，本导入器读不了：请不压缩重新导出（Blender 的 glTF 导出选项：取消勾选 Data 下的 Compression）")
 
 
 # ---------------------------------------------------------------- reading the file
@@ -69,71 +142,122 @@ def _msg(en, zh, **kw):
 def parse(data: bytes):
     """(the glTF JSON, [buffers as bytes])"""
     if len(data) > MAX_GLB:
-        raise GlbError("the file is larger than 300 MB")
+        raise GlbError("the file is larger than 300 MB", "文件超过 300 MB")
     if data[:1] == b"{" or data[:3] == b"\xef\xbb\xbf":
-        raise GlbError("this is a .gltf text file: export as glTF Binary (.glb) instead")
+        raise GlbError("this is a .gltf text file: export as glTF Binary (.glb) instead", "这是 .gltf 文本文件：请导出为 glTF Binary（.glb）")
     if len(data) < 20:
-        raise GlbError("not a GLB file (too short)")
+        raise GlbError("not a GLB file (too short)", "不是 GLB 文件（太短）")
     magic, version, length = struct.unpack_from("<III", data, 0)
     if magic != GLB_MAGIC:
-        raise GlbError("not a GLB file (it does not start with glTF)")
+        raise GlbError("not a GLB file (it does not start with glTF)", "不是 GLB 文件（开头不是 glTF）")
     if version != 2:
-        raise GlbError(f"a GLB of version {version}: only glTF 2.0 is read")
+        raise GlbError(f"a GLB of version {version}: only glTF 2.0 is read", f"GLB 版本为 {version}：只读 glTF 2.0")
     off, end = 12, min(length, len(data))
     doc, binary = None, None
+    chunks = 0
     while off + 8 <= end:
+        chunks += 1
+        if chunks > MAX_CHUNKS:
+            raise GlbError(f"the GLB is made of more than {MAX_CHUNKS} parts: not a file a glTF exporter writes", f"GLB 里的数据块超过 {MAX_CHUNKS} 个：不是 glTF 导出器写出的文件")
         clen, ctype = struct.unpack_from("<II", data, off)
         off += 8
         chunk = data[off:off + clen]
         off += clen
         if ctype == JSON_CHUNK and doc is None:
+            if len(chunk) > MAX_JSON:
+                raise GlbError("the GLB's JSON part is larger than 32 MB", "GLB 的 JSON 部分超过 32 MB")
             try:
                 doc = json.loads(chunk.decode("utf-8").rstrip(" \0"))
+            except RecursionError:
+                raise GlbError("the GLB's JSON cannot be read: it is nested too deeply", "读不了 GLB 的 JSON：嵌套太深") from None
             except (UnicodeDecodeError, ValueError) as ex:
-                raise GlbError(f"the GLB's JSON cannot be read: {ex}") from None
+                raise GlbError(f"the GLB's JSON cannot be read: {ex}", f"读不了 GLB 的 JSON：{ex}") from None
         elif ctype == BIN_CHUNK and binary is None:
             binary = chunk
     if not isinstance(doc, dict):
-        raise GlbError("the GLB has no JSON chunk")
+        raise GlbError("the GLB has no JSON chunk", "GLB 里没有 JSON 部分")
+    # what the file says a reader must understand
+    required = doc.get("extensionsRequired")
+    for name in required if isinstance(required, list) else []:
+        if not isinstance(name, str):
+            continue
+        if name in COMPRESSION:
+            raise _compressed(name)
+        if name not in PLAIN_EXTENSIONS and not name.startswith(PLAIN_EXTENSION_FAMILIES):
+            raise GlbError(f"the file needs the glTF extension {_text(name)}, which this importer does not read",
+                           f"文件需要 glTF 扩展 {_text(name)}，本导入器不支持")
     buffers = []
-    for i, b in enumerate(doc.get("buffers") or []):
+    for i, b in enumerate(_objects(doc, "buffers")):
         uri = b.get("uri")
         if uri is None:
+            ext = b.get("extensions")
+            for name in COMPRESSION:
+                if isinstance(ext, dict) and name in ext:
+                    raise _compressed(name)
+            # (glTF: only the first buffer may be the GLB's own binary part)
+            if i != 0:
+                raise GlbError(f"buffer {i} has no data in the file", f"缓冲区 {i} 在文件里没有数据")
             if binary is None:
-                raise GlbError("the GLB names a binary buffer but has none")
+                raise GlbError("the GLB names a binary buffer but has none", "GLB 引用了二进制缓冲区，但文件里没有")
             buffers.append(binary)
         elif isinstance(uri, str) and uri.startswith("data:"):
             try:
                 buffers.append(base64.b64decode(uri.split(",", 1)[1]))
             except (IndexError, ValueError):
-                raise GlbError(f"buffer {i} has a data URI that cannot be read") from None
+                raise GlbError(f"buffer {i} has a data URI that cannot be read", f"缓冲区 {i} 的 data URI 读不了") from None
         else:
-            raise GlbError(f"buffer {i} is in another file ({uri}): export as glTF Binary (.glb), which keeps everything in one file")
+            raise GlbError(f"buffer {i} is in another file ({_text(uri) or '?'}): export as glTF Binary (.glb), which keeps everything in one file",
+                           f"缓冲区 {i} 在另一个文件里（{_text(uri) or '?'}）：请导出为 glTF Binary（.glb），所有数据都在一个文件里")
     return doc, buffers
 
 
-def accessor(doc, buffers, index):
-    """An accessor as a flat list of numbers and its number of components."""
-    try:
-        a = doc["accessors"][index]
-    except (KeyError, IndexError, TypeError):
-        raise GlbError(f"accessor {index} does not exist") from None
+def accessor(doc, buffers, index, indices=False):
+    """An accessor as a flat list of numbers and its number of components. indices: it must hold
+    whole numbers without a sign, one per entry (a primitive's triangle list)."""
+    accs = doc.get("accessors")
+    if not isinstance(accs, list) or not _index(index, len(accs)) or not isinstance(accs[index], dict):
+        raise GlbError(f"accessor {_text(str(index), 40)} does not exist", f"访问器 {_text(str(index), 40)} 不存在")
+    a = accs[index]
     if "sparse" in a:
-        raise GlbError("sparse accessors are not supported (Blender does not write them for meshes)")
-    fmt, size = COMP.get(a.get("componentType"), (None, 0))
-    n = NCOMP.get(a.get("type"))
+        raise GlbError("sparse accessors are not supported (Blender does not write them for meshes)", "不支持稀疏访问器（Blender 导出网格时不会写）")
+    ctype, kind = a.get("componentType"), a.get("type")
+    fmt, size = COMP.get(ctype, (None, 0)) if isinstance(ctype, int) else (None, 0)
+    n = NCOMP.get(kind) if isinstance(kind, str) else None
     if fmt is None or n is None:
-        raise GlbError(f"accessor {index} has a type this importer does not read")
-    count = int(a.get("count", 0))
+        raise GlbError(f"accessor {index} has a type this importer does not read", f"访问器 {index} 的类型本导入器不支持")
+    if indices and (n != 1 or ctype not in INDEX_TYPES):
+        raise GlbError(f"accessor {index} is used as a triangle list but does not hold whole numbers without a sign",
+                       f"访问器 {index} 被用作三角形索引，但里面不是无符号整数")
+    count = a.get("count")
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+        raise GlbError(f"accessor {index} has a count that is not a whole number", f"访问器 {index} 的 count 不是非负整数")
+    if count * n > MAX_INDICES:
+        raise GlbError(f"accessor {index} holds {count:,} entries: more than the add-on takes in one model "
+                       f"({MAX_VERTICES:,} vertices, {MAX_INDICES:,} indices)",
+                       f"访问器 {index} 有 {count:,} 项：超过附加组件每个模型的上限（{MAX_VERTICES:,} 个顶点、{MAX_INDICES:,} 个索引）")
     if "bufferView" not in a:
-        return [0.0] * (count * n), n
-    bv = doc["bufferViews"][a["bufferView"]]
+        # (glTF: all zeros, or filled in by an extension: how Draco-compressed meshes are stored)
+        raise GlbError(f"accessor {index} has no data in the file (compressed meshes are stored so): export without compression "
+                       "(Blender's glTF export: untick Compression under Data)",
+                       f"访问器 {index} 在文件里没有数据（压缩过的网格就是这样存的）：请不压缩重新导出（Blender 的 glTF 导出选项：取消勾选 Data 下的 Compression）")
+    views = doc.get("bufferViews")
+    if not isinstance(views, list) or not _index(a["bufferView"], len(views)) or not isinstance(views[a["bufferView"]], dict):
+        raise GlbError(f"accessor {index} names a bufferView that does not exist", f"访问器 {index} 引用的 bufferView 不存在")
+    bv = views[a["bufferView"]]
+    for name in COMPRESSION:
+        if isinstance(bv.get("extensions"), dict) and name in bv["extensions"]:
+            raise _compressed(name)
+    if not _index(bv.get("buffer", 0), len(buffers)):
+        raise GlbError(f"accessor {index} names a buffer that does not exist", f"访问器 {index} 引用的缓冲区不存在")
     buf = buffers[bv.get("buffer", 0)]
-    start = bv.get("byteOffset", 0) + a.get("byteOffset", 0)
     elem = size * n
     stride = bv.get("byteStride") or elem
+    offsets = (bv.get("byteOffset", 0), a.get("byteOffset", 0), stride)
+    if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in offsets) or stride < elem:
+        raise GlbError(f"accessor {index} has an offset or a stride that cannot be", f"访问器 {index} 的偏移或步长不合法")
+    start = offsets[0] + offsets[1]
     if count and start + stride * (count - 1) + elem > len(buf):
-        raise GlbError(f"accessor {index} reaches past the end of its buffer")
+        raise GlbError(f"accessor {index} reaches past the end of its buffer", f"访问器 {index} 超出了缓冲区末尾")
     arr = array(fmt)
     if stride == elem:
         arr.frombytes(buf[start:start + count * elem])
@@ -141,6 +265,8 @@ def accessor(doc, buffers, index):
         arr.frombytes(b"".join(buf[start + k * stride:start + k * stride + elem] for k in range(count)))
     if sys.byteorder != "little":
         arr.byteswap()
+    if fmt == "f" and not math.isfinite(sum(arr)):
+        raise GlbError(f"accessor {index} holds a number that is not finite (NaN or infinity)", f"访问器 {index} 里有非有限的数（NaN 或无穷大）")
     if a.get("normalized") and fmt in NORM_DIV:
         d = NORM_DIV[fmt]
         return [max(v / d, -1.0) for v in arr], n
@@ -166,15 +292,20 @@ def _apply(L, v):
             L[2][0] * v[0] + L[2][1] * v[1] + L[2][2] * v[2])
 
 
-def _local(node):
+def _local(node, index=0):
     """(L, t, translation as given or None) of a node."""
     if "matrix" in node:
         m = node["matrix"]
+        if not _reals(m, 16):
+            raise GlbError(f"node {index} has a matrix that is not 16 numbers", f"节点 {index} 的 matrix 不是 16 个数")
         L = tuple(tuple(float(m[c * 4 + r]) for c in range(3)) for r in range(3))
         return L, (m[12], m[13], m[14]), None
     t = node.get("translation") or [0, 0, 0]
-    x, y, z, w = node.get("rotation") or [0, 0, 0, 1]
+    rotation = node.get("rotation") or [0, 0, 0, 1]
     s = node.get("scale") or [1, 1, 1]
+    if not (_reals(t, 3) and _reals(rotation, 4) and _reals(s, 3)):
+        raise GlbError(f"node {index} has a translation, rotation or scale that is not numbers", f"节点 {index} 的平移、旋转或缩放不是数字")
+    x, y, z, w = rotation
     if (x, y, z, w) == (0, 0, 0, 1):
         R = IDENTITY
     else:
@@ -224,7 +355,7 @@ def role_of(name: str, extras: dict):
     """(role, side, extras for the part) from custom properties, else the name."""
     ex = {k: v for k, v in extras.items() if k in RIG_KEYS} if isinstance(extras, dict) else {}
     nm = _clean_name(name).lower()
-    role = ex.get("role")
+    role = _text(ex["role"], 64) if isinstance(ex.get("role"), str) else None
     side = ex.get("side")
     if not isinstance(role, str):
         if nm.startswith("door_left"):
@@ -260,48 +391,108 @@ class Imported:
 
 
 def convert(data: bytes, unit_id: str, scale=1.0, turn=False, offset=(0, 0, 0)) -> Imported:
+    """The file as parts and materials, or GlbError saying what is wrong with it (never another exception)."""
+    try:
+        return _convert(data, unit_id, scale, turn, offset)
+    except GlbError:
+        raise
+    except MemoryError:
+        raise GlbError("the file is too large to read here (out of memory)", "文件太大，内存不够") from None
+    except (ArithmeticError, AttributeError, LookupError, RecursionError, TypeError, ValueError, struct.error) as ex:
+        # (every case known is named above; this is for the ones not thought of)
+        raise GlbError(f"the file is not built as glTF 2.0 says ({type(ex).__name__}: {ex})",
+                       f"文件不符合 glTF 2.0 的结构（{type(ex).__name__}: {ex}）") from None
+
+
+def _wanted(nodes, children):
+    """Per node: whether it or anything below it has a mesh or a role (each node looked at once,
+    whatever the file's links are: a node met again, even its own ancestor, adds nothing)."""
+    want = [("mesh" in nd) or (isinstance(nd.get("extras"), dict) and isinstance(nd["extras"].get("role"), str)) for nd in nodes]
+    state = [0] * len(nodes)    # 0 not seen, 1 being walked, 2 done
+    for first in range(len(nodes)):
+        if state[first]:
+            continue
+        state[first] = 1
+        stack = [(first, 0)]
+        while stack:
+            i, k = stack[-1]
+            if k < len(children[i]):
+                stack[-1] = (i, k + 1)
+                c = children[i][k]
+                if state[c] == 0:
+                    state[c] = 1
+                    stack.append((c, 0))
+                elif state[c] == 2 and want[c]:
+                    want[i] = True
+            else:
+                state[i] = 2
+                stack.pop()
+                if stack and want[i]:
+                    want[stack[-1][0]] = True
+    return want
+
+
+def _convert(data, unit_id, scale, turn, offset) -> Imported:
     doc, buffers = parse(data)
     out = Imported()
     # materials
     used = set()
-    for i, m in enumerate(doc.get("materials") or []):
-        pbr = m.get("pbrMetallicRoughness") or {}
-        rgba = list(pbr.get("baseColorFactor", [1, 1, 1, 1]))
-        if len(rgba) != 4:
-            rgba = [1, 1, 1, 1]
-        rgba = [min(1, max(0, v)) if isinstance(v, (int, float)) else 1 for v in rgba]
+    listed = _objects(doc, "materials")
+    if len(listed) > MAX_MATERIALS:
+        raise GlbError(f"the file has {len(listed)} materials: the add-on takes at most {MAX_MATERIALS} in one model (join materials in Blender)",
+                       f"文件有 {len(listed)} 个材质：附加组件每个模型最多 {MAX_MATERIALS} 个（请在 Blender 里合并材质）")
+    for i, m in enumerate(listed):
+        pbr = m.get("pbrMetallicRoughness") if isinstance(m.get("pbrMetallicRoughness"), dict) else {}
+        rgba = pbr.get("baseColorFactor", [1, 1, 1, 1])
+        rgba = list(rgba) if isinstance(rgba, list) and len(rgba) == 4 else [1, 1, 1, 1]
+        rgba = [min(1, max(0, v)) if _real(v) else 1 for v in rgba]
         if pbr.get("baseColorTexture") is not None:
             out.textures += 1
-        em = list(m.get("emissiveFactor", [0, 0, 0]))
-        strength = ((m.get("extensions") or {}).get("KHR_materials_emissive_strength") or {}).get("emissiveStrength")
-        if isinstance(strength, (int, float)) and strength != 1:
+        em = m.get("emissiveFactor", [0, 0, 0])
+        em = list(em) if _reals(em, 3) else [0, 0, 0]
+        ext = m.get("extensions") if isinstance(m.get("extensions"), dict) else {}
+        strength = ext.get("KHR_materials_emissive_strength")
+        strength = strength.get("emissiveStrength") if isinstance(strength, dict) else None
+        if _real(strength) and strength != 1:
             em = [v * strength for v in em]
         em = tuple(min(1, max(0, v)) for v in em) if any(em) else tuple(em)
-        name = str(m.get("name") or f"material_{i}")
+        name = _text(m.get("name")) or f"material_{i}"
         alpha_mode = m.get("alphaMode", "OPAQUE")
         glassy = re.search(r"glass|window|glas|玻璃", name, re.I) is not None
         blend = alpha_mode == "BLEND" or (glassy and rgba[3] < 1)
+        metallic, roughness = pbr.get("metallicFactor", 1), pbr.get("roughnessFactor", 1)
         out.materials.append({"key": material_key(name, used), "name": name, "rgba": rgba,
-                              "metallic": min(1, max(0, pbr.get("metallicFactor", 1))), "roughness": min(1, max(0, pbr.get("roughnessFactor", 1))),
+                              "metallic": min(1, max(0, metallic)) if _real(metallic) else 1, "roughness": min(1, max(0, roughness)) if _real(roughness) else 1,
                               "emissive": em, "blend": blend, "double_sided": bool(m.get("doubleSided", False)) or blend})
     default_mat = None
     # the scene's nodes
-    nodes = doc.get("nodes") or []
-    scenes = doc.get("scenes") or []
+    nodes = _objects(doc, "nodes")
+    if len(nodes) > MAX_NODES:
+        raise GlbError(f"the file has {len(nodes):,} nodes: more than this importer reads ({MAX_NODES:,})", f"文件有 {len(nodes):,} 个节点：超过本导入器的上限（{MAX_NODES:,}）")
+    children = []
+    links = 0
+    for i, nd in enumerate(nodes):
+        ch = nd.get("children") or []
+        if not isinstance(ch, list) or not all(_index(c, len(nodes)) for c in ch):
+            raise GlbError(f"node {i} lists a child that does not exist", f"节点 {i} 的子节点不存在")
+        ch = list(dict.fromkeys(ch))    # (a child listed twice is one child)
+        links += len(ch)
+        children.append(ch)
+    if links > 4 * len(nodes) + 64:
+        # (glTF: every node has one parent at most, so there are fewer links than nodes)
+        raise GlbError(f"the file's {len(nodes):,} nodes list {links:,} children between them: glTF allows each node one parent",
+                       f"文件的 {len(nodes):,} 个节点一共列出了 {links:,} 个子节点：glTF 规定每个节点最多只有一个父节点")
+    scenes = _objects(doc, "scenes")
     if scenes:
-        roots = list((scenes[doc.get("scene", 0)] if doc.get("scene", 0) < len(scenes) else scenes[0]).get("nodes") or [])
+        roots = (scenes[doc["scene"]] if _index(doc.get("scene", 0), len(scenes)) and "scene" in doc else scenes[0]).get("nodes") or []
+        if not isinstance(roots, list) or not all(_index(r, len(nodes)) for r in roots):
+            raise GlbError("the scene lists a node that does not exist", "场景里列出的节点不存在")
+        roots = list(dict.fromkeys(roots))
     else:
-        children = {c for n in nodes for c in n.get("children") or []}
-        roots = [i for i in range(len(nodes)) if i not in children]
-    meshes = doc.get("meshes") or []
-
-    def wanted(i, seen=()):
-        if i in seen or i >= len(nodes):
-            return False
-        n = nodes[i]
-        if "mesh" in n or (isinstance(n.get("extras"), dict) and isinstance(n["extras"].get("role"), str)):
-            return True
-        return any(wanted(c, seen + (i,)) for c in n.get("children") or [])
+        below = {c for ch in children for c in ch}
+        roots = [i for i in range(len(nodes)) if i not in below]
+    meshes = _objects(doc, "meshes")
+    want = _wanted(nodes, children)
     s = float(scale)
     A = IDENTITY if s == 1 and not turn else tuple(tuple((-s if (turn and r != 1 and r == c) else s if r == c else 0.0) for c in range(3)) for r in range(3))
     A_t = tuple(float(v) for v in offset)
@@ -312,21 +503,40 @@ def convert(data: bytes, unit_id: str, scale=1.0, turn=False, offset=(0, 0, 0)) 
         out.parts.append({"name": unit_id, "translation": [0, 0, 0], "parent": None, "extras": {"role": "vehicle_root"}, "primitives": {}, "node": None,
                           "size": 0, "_world": (0.0, 0.0, 0.0), "_name": ""})
     names = {unit_id} if not root_given else set()
-
-    def visit(i, parent_part, parent_L, parent_t, parent_is_part_node, depth):
-        nonlocal default_mat
-        if depth > 64 or not wanted(i):
-            return
+    counters = {}       # a name already taken -> the next number to try after it
+    seen = set()        # nodes turned into parts: one part per node, whatever the file's links say
+    again = 0
+    cut_names = 0
+    total_v = total_i = total_p = 0
+    not_triangles = 0
+    # (the nodes in the file's order, a parent before its children: a list of what is still to visit
+    # rather than a function calling itself, so no depth of nesting is too much)
+    todo = [(r, 0 if not root_given else None, A, A_t) for r in reversed(roots)]
+    while todo:
+        i, parent_part, parent_L, parent_t = todo.pop()
+        if not want[i]:
+            continue
+        if i in seen:
+            again += 1
+            continue
+        seen.add(i)
+        if len(out.parts) >= MAX_PARTS:
+            raise GlbError(f"the model has more than {MAX_PARTS} parts (objects): the add-on takes at most {MAX_PARTS} in one model (join objects in Blender)",
+                           f"模型的零件（物体）超过 {MAX_PARTS} 个：附加组件每个模型最多 {MAX_PARTS} 个（请在 Blender 里合并物体）")
         n = nodes[i]
-        L_l, t_l, t_given = _local(n)
+        L_l, t_l, t_given = _local(n, i)
         L_w = _mul(parent_L, L_l)
         t_w = tuple(a + b for a, b in zip(_apply(parent_L, t_l), parent_t)) if not (_is_identity(parent_L) and parent_t == (0.0, 0.0, 0.0)) else tuple(float(v) for v in t_l)
-        role, side, ex = role_of(n.get("name", ""), n.get("extras") or {})
-        name = n.get("name") or f"node_{i}"
-        base, k = name, 2
-        while name in names:
-            name = f"{base}_{k}"
-            k += 1
+        given = n.get("name") if isinstance(n.get("name"), str) else ""
+        role, side, ex = role_of(given, n.get("extras") or {})
+        name = _text(given) or f"node_{i}"
+        cut_names += name != (given or name)
+        if name in names:
+            base, k = name, counters.get(name, 2)
+            while name in names:
+                name = f"{base}_{k}"
+                k += 1
+            counters[base] = k
         names.add(name)
         # the part's origin relative to its parent part (no rotation in GOV2: a world-space difference;
         # as the file gives it when nothing above it turns or scales, so nothing is rounded on the way)
@@ -337,42 +547,82 @@ def convert(data: bytes, unit_id: str, scale=1.0, turn=False, offset=(0, 0, 0)) 
             translation = [t_w[k2] - pt[k2] for k2 in range(3)]
         extras = {"role": role}
         for key, v in ex.items():
-            if key != "role":
+            if key == "detail":
+                if isinstance(v, str):
+                    extras[key] = _text(v)
+                elif isinstance(v, bool) or _real(v):
+                    extras[key] = v
+            elif key in ROLE_KEYS.get(role, ()):
                 extras[key] = v
         if role == "door_leaf":
             extras["side"] = side
-        else:
-            extras.pop("side", None)
         part = {"name": name, "translation": translation, "parent": parent_part, "extras": extras, "primitives": {}, "node": i,
-                "_world": t_w, "_name": _clean_name(n.get("name", "")).lower()}
+                "_world": t_w, "_name": _clean_name(given).lower()}
         out.parts.append(part)
         me = len(out.parts) - 1
         if "mesh" in n:
+            if not _index(n["mesh"], len(meshes)):
+                raise GlbError(f"{name}: its mesh does not exist in the file", f"{name}：它的网格在文件里不存在")
+            prims = meshes[n["mesh"]].get("primitives") or []
+            if not isinstance(prims, list) or not all(isinstance(pr, dict) for pr in prims):
+                raise GlbError(f"{name}: its mesh's primitives are not a list of objects", f"{name}：网格的 primitives 不是对象列表")
             ident = _is_identity(L_w)
             NL = None if ident else _inverse_transpose(L_w)
             a_, b_, c_ = L_w
             mirrored = (a_[0] * (b_[1] * c_[2] - b_[2] * c_[1]) - a_[1] * (b_[0] * c_[2] - b_[2] * c_[0]) + a_[2] * (b_[0] * c_[1] - b_[1] * c_[0])) < 0
-            for prim in (meshes[n["mesh"]].get("primitives") or []) if n["mesh"] < len(meshes) else []:
+            total_p += len(prims)
+            if total_p > MAX_PRIMITIVES:
+                raise GlbError(f"the file's meshes are made of more than {MAX_PRIMITIVES:,} pieces (primitives): more than this importer reads",
+                               f"文件的网格由超过 {MAX_PRIMITIVES:,} 个图元组成：超过本导入器的上限")
+            for prim in prims:
                 mode = prim.get("mode", 4)
                 if mode != 4:
-                    out.warnings.append(_msg("{name}: a primitive that is not triangles (mode {mode}) was left out",
-                                             "{name}：一个不是三角形的图元（mode {mode}）被略过了", name=name, mode=mode))
+                    not_triangles += 1
+                    if not_triangles <= 20:
+                        out.warnings.append(_msg("{name}: a primitive that is not triangles (mode {mode}) was left out",
+                                                 "{name}：一个不是三角形的图元（mode {mode}）被略过了", name=name, mode=_text(str(mode), 20)))
                     continue
-                attrs = prim.get("attributes") or {}
+                attrs = prim.get("attributes") if isinstance(prim.get("attributes"), dict) else {}
                 if "POSITION" not in attrs:
                     continue
-                pos, _ = accessor(doc, buffers, attrs["POSITION"])
+                if isinstance(prim.get("extensions"), dict):
+                    for ext_name in COMPRESSION:
+                        if ext_name in prim["extensions"]:
+                            raise _compressed(ext_name)
+                pos, width = accessor(doc, buffers, attrs["POSITION"])
+                if width != 3:
+                    raise GlbError(f"{name}: its POSITION is not three numbers a vertex", f"{name}：POSITION 不是每个顶点三个数")
                 nv = len(pos) // 3
-                nrm = accessor(doc, buffers, attrs["NORMAL"])[0] if "NORMAL" in attrs else None
-                uv = accessor(doc, buffers, attrs["TEXCOORD_0"])[0] if "TEXCOORD_0" in attrs else None
-                idx = list(accessor(doc, buffers, prim["indices"])[0]) if "indices" in prim else list(range(nv))
+                total_v += nv
+                if total_v > MAX_VERTICES:
+                    raise GlbError(f"the model has more than {MAX_VERTICES:,} vertices: the add-on takes at most {MAX_VERTICES:,} in one model (decimate it in Blender)",
+                                   f"模型的顶点超过 {MAX_VERTICES:,} 个：附加组件每个模型最多 {MAX_VERTICES:,} 个（请在 Blender 里减面）")
+                nrm = uv = None
+                if "NORMAL" in attrs:
+                    nrm, width = accessor(doc, buffers, attrs["NORMAL"])
+                    if width != 3 or len(nrm) != 3 * nv:
+                        raise GlbError(f"{name}: its NORMAL does not hold one direction for each vertex", f"{name}：NORMAL 不是每个顶点一个方向")
+                if "TEXCOORD_0" in attrs:
+                    uv, width = accessor(doc, buffers, attrs["TEXCOORD_0"])
+                    if width != 2 or len(uv) != 2 * nv:
+                        raise GlbError(f"{name}: its TEXCOORD_0 does not hold one pair for each vertex", f"{name}：TEXCOORD_0 不是每个顶点一对数")
+                idx = list(accessor(doc, buffers, prim["indices"], indices=True)[0]) if "indices" in prim else list(range(nv))
+                total_i += len(idx)
+                if total_i > MAX_INDICES:
+                    raise GlbError(f"the model has more than {MAX_INDICES // 3:,} triangles: the add-on takes at most {MAX_INDICES // 3:,} in one model (decimate it in Blender)",
+                                   f"模型的三角形超过 {MAX_INDICES // 3:,} 个：附加组件每个模型最多 {MAX_INDICES // 3:,} 个（请在 Blender 里减面）")
                 if len(idx) % 3:
                     idx = idx[:len(idx) - len(idx) % 3]
                 if idx and max(idx) >= nv:
-                    raise GlbError(f"{name}: an index past its vertices")
+                    raise GlbError(f"{name}: an index past its vertices", f"{name}：有索引超出了顶点数")
                 mi = prim.get("material")
-                if mi is None or mi >= len(out.materials):
+                if mi is not None and (not isinstance(mi, int) or isinstance(mi, bool)):
+                    raise GlbError(f"{name}: a primitive's material is not a number", f"{name}：图元的 material 不是数字")
+                if mi is None or not 0 <= mi < len(out.materials):
                     if default_mat is None:
+                        if len(out.materials) >= MAX_MATERIALS:
+                            raise GlbError(f"the file has {MAX_MATERIALS} materials and a part without one: the add-on takes at most {MAX_MATERIALS} in one model",
+                                           f"文件已有 {MAX_MATERIALS} 个材质，还有零件没有材质：附加组件每个模型最多 {MAX_MATERIALS} 个")
                         out.materials.append({"key": material_key("default", used), "name": "default", "rgba": [0.6, 0.6, 0.6, 1], "metallic": 0,
                                               "roughness": 0.6, "emissive": (0, 0, 0), "blend": False, "double_sided": False})
                         default_mat = len(out.materials) - 1
@@ -404,6 +654,12 @@ def convert(data: bytes, unit_id: str, scale=1.0, turn=False, offset=(0, 0, 0)) 
                     for k2 in range(0, len(idx), 3):
                         idx[k2 + 1], idx[k2 + 2] = idx[k2 + 2], idx[k2 + 1]
                 if need_flat:
+                    # (no normals: every triangle gets vertices of its own, which count too)
+                    total_v += max(0, len(idx) - nv)
+                    if total_v > MAX_VERTICES:
+                        raise GlbError(f"the model has more than {MAX_VERTICES:,} vertices once its meshes without normals are given flat ones: the add-on takes at most "
+                                       f"{MAX_VERTICES:,} in one model (decimate it in Blender, or export with normals)",
+                                       f"没有法线的网格按面生成法线后，模型的顶点超过 {MAX_VERTICES:,} 个：附加组件每个模型最多 {MAX_VERTICES:,} 个（请在 Blender 里减面，或导出时带上法线）")
                     verts, idx = _flat(verts, idx)
                 if not idx:
                     continue
@@ -411,11 +667,8 @@ def convert(data: bytes, unit_id: str, scale=1.0, turn=False, offset=(0, 0, 0)) 
                 at = len(bucket["vertices"])
                 bucket["vertices"].extend(verts)
                 bucket["indices"].extend(k2 + at for k2 in idx)
-        for c in n.get("children") or []:
-            visit(c, me, L_w, t_w, True, depth + 1)
-
-    for r in roots:
-        visit(r, 0 if not root_given else None, A, A_t, False, 0)
+        for c in reversed(children[i]):
+            todo.append((c, me, L_w, t_w))
     for p in out.parts:
         vs = [v for pr in p["primitives"].values() for v in pr["vertices"]]
         if vs:
@@ -427,11 +680,22 @@ def convert(data: bytes, unit_id: str, scale=1.0, turn=False, offset=(0, 0, 0)) 
             p["size"] = 0
             p["_box"] = None
     _bind(out)
+    if not_triangles > 20:
+        out.warnings.append(_msg("{n} more primitives that are not triangles were left out", "还有 {n} 个不是三角形的图元被略过了", n=not_triangles - 20))
+    if again:
+        out.warnings.append(_msg("{n} node(s) are linked from more than one place (glTF allows one): each was read once, where it came first",
+                                 "有 {n} 个节点被多处引用（glTF 只允许一处）：每个只按最先出现的位置读了一次", n=again))
+    if cut_names:
+        out.warnings.append(_msg("{n} name(s) longer than {limit} bytes were cut short", "有 {n} 个名字超过 {limit} 字节，已截短", n=cut_names, limit=MAX_NAME))
     if out.textures:
         out.warnings.append(_msg("{n} material(s) use a texture: the add-on draws plain colours, so each takes its base colour factor (set the colours in the editor)",
                                  "{n} 个材质用了贴图：附加组件只画纯色，所以取材质的基础颜色（可在编辑器里改颜色）", n=out.textures))
     if doc.get("skins"):
         out.warnings.append(_msg("skins (armatures) are ignored: apply them before exporting", "骨骼蒙皮被忽略：导出前先应用", ))
+    if len(out.warnings) > MAX_WARNINGS:
+        more = len(out.warnings) - MAX_WARNINGS
+        del out.warnings[MAX_WARNINGS:]
+        out.warnings.append(_msg("... and {n} more notes like these", "……还有 {n} 条类似的提示", n=more))
     return out
 
 
@@ -454,9 +718,31 @@ def _flat(verts, idx):
     return out, oi
 
 
+def _direction(v):
+    """v as a direction of length 1 (v itself when it is one already), or None when it is not three
+    numbers with a length."""
+    if not _reals(v, 3) or max(abs(x) for x in v) > 1e6:
+        return None
+    ll = math.sqrt(sum(float(x) ** 2 for x in v))
+    if ll < 1e-6:
+        return None
+    return v if abs(ll - 1) <= 1e-6 else [float(x) / ll for x in v]
+
+
 def _bind(out: Imported):
-    """Fill in the bindings a role needs that the file did not give."""
+    """Fill in the bindings a role needs that the file did not give, and put right the ones it gave
+    that the add-on would refuse the whole model for (src/vehicle_models.h, gov_decode: a door's travel
+    0..2 m and its times above 0, directions of length 1, a wheel's radius 0..3 m): what was changed is
+    said in a warning."""
     leaves = [p for p in out.parts if p["extras"]["role"] == "door_leaf"]
+    if len(leaves) > MAX_DOOR_LEAVES:
+        raise GlbError(f"the model has {len(leaves)} door leaves: more than this importer reads ({MAX_DOOR_LEAVES})",
+                       f"模型有 {len(leaves)} 扇门：超过本导入器的上限（{MAX_DOOR_LEAVES}）")
+
+    def ignored(p, key, value, en, zh):
+        shown = _text(json.dumps(value, ensure_ascii=False, default=str), 60)
+        out.warnings.append(_msg("{name}: {key} = {value} is not {what}: {then}", "{name}：{key} = {value} 不是{what_zh}：{then_zh}",
+                                 name=p["name"], key=key, value=shown, what=en[0], then=en[1], what_zh=zh[0], then_zh=zh[1]))
     for p in out.parts:
         ex = p["extras"]
         role = ex["role"]
@@ -464,6 +750,8 @@ def _bind(out: Imported):
         if role == "door_leaf":
             if ex.get("side") not in ("left", "right"):
                 ex["side"] = "right" if p["_world"][2] >= 0 else "left"
+            if "slide_axis" in ex and _direction(ex["slide_axis"]) is None:
+                ignored(p, "slide_axis", ex.pop("slide_axis"), ("a direction [x, y, z]", "the direction is worked out as if none were given"), ("方向 [x, y, z]", "按没有给出方向处理"))
             if "slide_axis" not in ex:
                 nm = p.get("_name", "")
                 if re.search(r"(_fwd|_front|_px|_\+x)$", nm):
@@ -480,30 +768,38 @@ def _bind(out: Imported):
                         ex["slide_axis"] = [1, 0, 0]
                         out.warnings.append(_msg("{name}: no slide direction (custom property slide_axis, or _fwd / _back in the name): it slides to +X",
                                                  "{name}：没有滑动方向（自定义属性 slide_axis，或名字结尾 _fwd / _back）：按 +X 滑动", name=p["name"]))
+            if "travel_m" in ex and not _real(ex["travel_m"]):
+                ignored(p, "travel_m", ex.pop("travel_m"), ("a number of metres", "the leaf's own length is used"), ("以米计的数", "改用门扇自身的长度"))
             if "travel_m" not in ex:
                 ex["travel_m"] = round(min(2.0, max(0.2, (box[1][0] - box[0][0]) if box else 0.6)), 3)
+            if not isinstance(ex.get("animation_ready", True), bool):
+                ex["animation_ready"] = bool(ex["animation_ready"]) if _real(ex["animation_ready"]) else True
             ex.setdefault("animation_ready", True)
             ex.setdefault("open_seconds", 1.6)
             ex.setdefault("close_seconds", 0.7)
             tv = ex["travel_m"]
-            if not isinstance(tv, (int, float)) or not 0 < tv <= 2:
-                ex["travel_m"] = min(2.0, max(0.01, float(tv) if isinstance(tv, (int, float)) else 0.6))
+            if not 0 < tv <= 2:
+                ex["travel_m"] = min(2.0, max(0.01, float(tv)))
+                ignored(p, "travel_m", tv, ("between 0 and 2 m (what the add-on takes)", f"{ex['travel_m']} m is used"), ("0 到 2 米之间的值（附加组件的范围）", f"改用 {ex['travel_m']} 米"))
             for key in ("open_seconds", "close_seconds"):
-                if not isinstance(ex[key], (int, float)) or ex[key] <= 0:
+                if not _real(ex[key]) or ex[key] <= 0:
                     ex[key] = 1.6 if key == "open_seconds" else 0.7
-            sa = ex["slide_axis"]
-            ll = math.sqrt(sum(float(v) ** 2 for v in sa)) or 1
-            if abs(ll - 1) > 1e-6:
-                ex["slide_axis"] = [float(v) / ll for v in sa]
-        elif role == "bogie":
-            ex.setdefault("rotation_axis", [0, 1, 0])
-        elif role == "wheelset":
-            ex.setdefault("rotation_axis", [0, 0, 1])
-            if "radius_m" not in ex:
-                r = (box[1][1] - box[0][1]) / 2 if box else 0.45
-                ex["radius_m"] = round(min(3.0, max(0.05, r)), 4)
-                if not box:
-                    out.warnings.append(_msg("{name}: a wheelset without a mesh: radius 0.45 m assumed", "{name}：轮对没有网格，按半径 0.45 米", name=p["name"]))
+                elif ex[key] > 600:
+                    ex[key] = 600.0
+            ex["slide_axis"] = _direction(ex["slide_axis"])
+        elif role in ("bogie", "wheelset"):
+            usual = [0, 1, 0] if role == "bogie" else [0, 0, 1]
+            if "rotation_axis" in ex and _direction(ex["rotation_axis"]) is None:
+                ignored(p, "rotation_axis", ex.pop("rotation_axis"), ("a direction [x, y, z]", f"{usual} is used"), ("方向 [x, y, z]", f"改用 {usual}"))
+            ex["rotation_axis"] = _direction(ex.get("rotation_axis", usual))
+            if role == "wheelset":
+                if "radius_m" in ex and not (_real(ex["radius_m"]) and 0 < ex["radius_m"] <= 3):
+                    ignored(p, "radius_m", ex.pop("radius_m"), ("a wheel's radius (above 0, at most 3 m)", "half the height of its mesh is used"), ("车轮半径（大于 0，不超过 3 米）", "改用网格高度的一半"))
+                if "radius_m" not in ex:
+                    r = (box[1][1] - box[0][1]) / 2 if box else 0.45
+                    ex["radius_m"] = round(min(3.0, max(0.05, r)), 4)
+                    if not box:
+                        out.warnings.append(_msg("{name}: a wheelset without a mesh: radius 0.45 m assumed", "{name}：轮对没有网格，按半径 0.45 米", name=p["name"]))
 
 
 def check(out: Imported, length=None, width=None) -> list:
@@ -570,19 +866,26 @@ _CACHE_LOCK = threading.Lock()
 
 
 def load(path: str, unit_id: str, scale, turn, offset) -> Imported:
+    if is_network_path(path):
+        raise GlbError(f"{path} is on another computer (a network path): copy the file to this computer first",
+                       f"{path} 是网络路径（在另一台电脑上）：请先把文件复制到本机")
     p = Path(path)
     try:
         st = p.stat()
-    except OSError:
-        raise GlbError(f"{path} cannot be found") from None
+    except (OSError, ValueError):
+        raise GlbError(f"{path} cannot be found", f"找不到 {path}") from None
     key = (os.path.normcase(str(p.resolve())), st.st_size, st.st_mtime_ns, unit_id, float(scale), bool(turn), tuple(offset))
     with _CACHE_LOCK:
         hit = _CACHE.get(key)
     if hit is not None:
         return hit
     if st.st_size > MAX_GLB:
-        raise GlbError(f"{p.name} is larger than 300 MB")
-    out = convert(p.read_bytes(), unit_id, scale, turn, offset)
+        raise GlbError(f"{p.name} is larger than 300 MB", f"{p.name} 超过 300 MB")
+    try:
+        data = p.read_bytes()
+    except OSError as ex:
+        raise GlbError(f"{path} cannot be read: {ex.strerror or ex}", f"读不了 {path}：{ex.strerror or ex}") from None
+    out = convert(data, unit_id, scale, turn, offset)
     with _CACHE_LOCK:
         if len(_CACHE) > 12:
             _CACHE.clear()
@@ -607,7 +910,7 @@ def build(spec: dict, lod: int) -> ImportCtx:
     own = lods[lod]
     src = own or lods[0]
     if not src:
-        raise GlbError("no GLB file for LOD0")
+        raise GlbError("no GLB file for LOD0", "LOD0 没有 GLB 文件")
     out = load(src, spec["unit_id"], scale, turn, offset)
     reduce_ = own is None and lod > 0
     m = Model(spec["unit_id"], spec["length"], spec["width"], lod)

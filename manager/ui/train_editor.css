@@ -21,7 +21,7 @@
 .te-sel { padding-right: 4px; cursor: pointer; }
 .te-sel option, .te-sel optgroup { background: var(--surface-solid); color: var(--text); }
 .te-area { height: auto; min-height: 160px; padding: 8px 10px; font: 12px/1.5 var(--mono); resize: vertical; white-space: pre; }
-.te-bad, .te-in.te-bad, .te-sel.te-bad { border-color: var(--danger) !important; box-shadow: 0 0 0 3px var(--danger-soft) !important; }
+.te-bad, .te-in.te-bad, .te-sel.te-bad, .te-in.te-unparsed { border-color: var(--danger) !important; box-shadow: 0 0 0 3px var(--danger-soft) !important; }
 .te-warned { border-color: color-mix(in srgb, var(--warn) 70%, transparent) !important; }
 .te-color { width: 34px; height: 30px; padding: 2px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--surface-2); cursor: pointer; flex: none; }
 .te-color::-webkit-color-swatch-wrapper { padding: 0; }

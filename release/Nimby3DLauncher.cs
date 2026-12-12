@@ -7,6 +7,11 @@
 // Before Python starts, the Mark of the Web (the Zone.Identifier stream every file extracted from a downloaded
 // ZIP carries) is taken off the package's own files, as Windows' "Unblock" does: .NET refuses to load
 // assemblies that carry it, and the window of the manager is drawn through .NET.
+//
+// A manager that fails while starting says so itself (a message box and manager.log, see manager\app.py) and then
+// ends with code 3. What it cannot report is a Python that never gets as far as running it (a runtime file missing
+// or damaged): the launcher watches the first seconds and says so when Python ends with any other code but 0.
+// N3D_NO_SHELL (tests) keeps the launcher's own message boxes closed.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -42,6 +47,19 @@ internal static class Nimby3DLauncher
                "Please download the ZIP again from the Releases page and extract everything into a new folder.\n\n" +
                "Nimby3D 的部分文件缺失：" + list + "\n\n" +
                "请重新从 Releases 页面下载 ZIP，并完整解压到一个新文件夹。";
+    }
+
+    private const int WatchMs = 8000;      // how long the start is watched
+    private const int SaidSoAlready = 3;   // the manager's own exit code after its own message (manager\app.py)
+
+    private static string EndedMessage(int code)
+    {
+        return "Nimby3D could not start: its Python ended at once (code " + code + ").\n\n" +
+               "Please download the ZIP again from the Releases page and extract everything into a new folder. " +
+               "If there is a manager.log in %LOCALAPPDATA%\\Nimby3D, it may say more.\n\n" +
+               "Nimby3D 无法启动：自带的 Python 刚启动就退出了（代码 " + code + "）。\n\n" +
+               "请重新从 Releases 页面下载 ZIP，并完整解压到一个新文件夹。" +
+               "如果 %LOCALAPPDATA%\\Nimby3D 里有 manager.log，里面可能有更多信息。";
     }
 
     // Windows Explorer runs an .exe from inside a ZIP by copying it alone to %TEMP%\Temp1_<name>.zip\...;
@@ -123,7 +141,11 @@ internal static class Nimby3DLauncher
             };
             start.EnvironmentVariables.Remove("PYTHONHOME");
             start.EnvironmentVariables.Remove("PYTHONPATH");
-            Process.Start(start).Dispose();
+            using (Process manager = Process.Start(start))
+            {
+                if (manager.WaitForExit(WatchMs) && manager.ExitCode != 0 && manager.ExitCode != SaidSoAlready)
+                    throw new LaunchProblem(EndedMessage(manager.ExitCode));
+            }
             return 0;
         }
         catch (Exception error)
@@ -136,7 +158,8 @@ internal static class Nimby3DLauncher
                                   new UTF8Encoding(false));
                 return 1;
             }
-            MessageBox.Show(message, Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("N3D_NO_SHELL")))
+                MessageBox.Show(message, Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return 1;
         }
     }

@@ -2,6 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<!-- The same policy as CSP in manager/app.py (keep the two in step), without frame-ancestors, which a meta tag cannot
+     carry. The manager's own server sends the policy as a header with this page in both modes: in the browser, and in
+     the window as well (there a server of its own, for the page's files only, at http://127.0.0.1:<port>/; the calls
+     go through pywebview's bridge, which the host runs and the policy does not hold back). After a navigation the
+     window refused, the page may be loaded again as /?again=N. This tag is the second line of defence: the policy
+     holds even if the page is ever served without the header. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <title>Nimby3D</title>

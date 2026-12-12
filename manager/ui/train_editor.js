@@ -50,16 +50,48 @@
   // "a.b[2].c" (Python's paths) -> "a.b.2.c"
   const dotPath = (p) => String(p || "").replace(/\[(\d+)\]/g, ".$1");
 
+  // What the number fields take. One rule for commas, in both kinds of field: a comma is read as a decimal comma
+  // only where it cannot be anything else, and what could be read two ways is not guessed (null: the field is
+  // marked and the spec keeps the value it had). On leaving a field it shows what was read (onChange).
+  //
+  // A number: digits with a decimal point. One comma between digits is the decimal comma ("2,5" is 2.5), except
+  // where it could as well group thousands ("1,234", "12,500"). ("2," reads as 2, like "2.": a number being typed.)
+  const POINT_NUMBER = /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/;
+  const COMMA_NUMBER = /^[-+]?(\d+),(\d*)$/;
   const parseNum = (text) => {
-    const t = String(text).trim().replace(/,/g, ".").replace(/^\+/, "");
-    if (!/^-?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(t)) return null;
+    let t = String(text).trim();
+    const m = COMMA_NUMBER.exec(t);
+    if (m) {
+      if (m[2].length === 3 && m[1].length <= 3 && m[1][0] !== "0") return null;
+      t = t.replace(",", ".");
+    }
+    if (!POINT_NUMBER.test(t)) return null;
     const v = Number(t);
     return Number.isFinite(v) ? v : null;
   };
+  // A list of numbers, separated by commas, semicolons or spaces. A comma with a digit on each side and no space
+  // beside it could separate two numbers or be a decimal comma; the rest of the text says which:
+  //   "1, 2, 3"  "1 2 3"  "1,2,3"   commas (and spaces) separate: 1, 2, 3
+  //   "7,5; 2,5"                    a semicolon somewhere: semicolons and spaces separate, commas are decimal: 7.5, 2.5
+  //   "7,5 2,5"                     spaces separate and every comma is such a comma: decimal as well: 7.5, 2.5
+  //   "1,5, 2,5"  "1, 2,5, 3"       both kinds of comma: either reading is possible, so neither is taken (null)
   const parseList = (text) => {
-    const parts = String(text).split(/[\s;,]+/).filter((x) => x !== "");
+    const raw = String(text);
+    const s = raw.trim().replace(/^[\s,;]+|[\s,;]+$/g, "");
+    if (s === "") return [];
+    let items;
+    if (raw.includes(";")) {
+      items = s.split(/[;\s]+/);
+    } else {
+      const commas = (s.match(/,/g) || []).length;
+      const tight = (s.match(/(?<=\d),(?=\d)/g) || []).length;
+      if (tight === 0) items = s.split(/[\s,]+/);
+      else if (tight !== commas) return null;
+      else if (/\s/.test(s)) items = s.split(/\s+/);
+      else items = s.split(",");
+    }
     const out = [];
-    for (const p of parts) {
+    for (const p of items) {
       const v = parseNum(p);
       if (v === null) return null;
       out.push(v);
@@ -84,9 +116,38 @@
     return out;
   }
 
+  // A sentence the backend sends for the page to show: a plain string (English), or a pair {en, zh} (the problems
+  // of a spec are such pairs, with a path besides; warnings and limits may be either). In the page's language when
+  // the pair has it, else in the other. Every list of such sentences is drawn through this.
+  const say = (x) => {
+    if (x === null || x === undefined) return "";
+    if (typeof x !== "object") return String(x);
+    const own = lang() === "zh" ? x.zh : x.en;
+    const text = own || x.en || x.zh || x.message || x.text;
+    return text === null || text === undefined ? "" : String(text);
+  };
+
+  // What the backend said when it loaded a spec and no later check says again (a GLB name it took out of
+  // import.lods): sentences as say() takes them, each with the path of the field it is about. Kept with the spec and
+  // shown with its other warnings for as long as the spec's import.lods are what was loaded.
+  const loadNotes = new WeakMap();
+  const lodsText = (s) => { try { return JSON.stringify((s && s.import && s.import.lods) ?? null); } catch (e) { return ""; } };
+  // -> how many were kept
+  function keepNotes(spec, notes) {
+    const list = (Array.isArray(notes) ? notes : []).filter(Boolean)
+      .map((n) => (typeof n === "object" ? Object.assign({ path: "import.lods" }, n) : { path: "import.lods", en: String(n) }));
+    if (!spec || typeof spec !== "object" || !list.length) return 0;
+    loadNotes.set(spec, { notes: list, lods: lodsText(spec) });
+    return list.length;
+  }
+  const notesOf = (s) => {
+    const k = s && typeof s === "object" ? loadNotes.get(s) : null;
+    return k && k.lods === lodsText(s) ? k.notes : [];
+  };
+
   async function api(method, args) {
     const r = await ctx.call("trains." + method, args || {});
-    if (r && typeof r === "object" && r.ok === false) throw new Error(r.message || r.error || "error");
+    if (r && typeof r === "object" && r.ok === false) throw new Error(typeof ctx.errText === "function" ? ctx.errText(r) : (r.message || r.error || "error"));
     if (r && typeof r === "object" && r.ok === true && "result" in r) return r.result;
     return r;
   }
@@ -617,6 +678,9 @@ void main() {
     ];
   }
 
+  // the groups of a spec's form, or null for a spec so far from the expected shape that they cannot be told
+  const formGroups = (s) => { try { const g = schema(s); return Array.isArray(g) ? g : null; } catch (err) { return null; } };
+
   function schema(s) {
     if (isImport(s)) return importSchema(s);
     const car = isCar(s);
@@ -819,6 +883,31 @@ void main() {
 
   const cur = () => state.specs[state.cur];
 
+  // After waiting for the backend (or for a dialog) the tabs may not be what they were: one may have been closed,
+  // another chosen, the specs replaced. So what waits keeps the spec itself, not its number, and asks afterwards
+  // where it is now: tabOf (-1: gone, then nothing is done with the answer). An answer made from the spec's content
+  // (a resized copy, a file written from it) is also good only for the content that was sent: `unchanged`.
+  const tabOf = (s) => (s ? state.specs.indexOf(s) : -1);
+  const snap = (s) => JSON.stringify(s);
+  // {i} when the spec is still open and reads as it did when `sent` was taken; else null (said why, once, when it
+  // was edited meanwhile)
+  function stillAsSent(s, sent, quiet) {
+    const i = tabOf(s);
+    if (i < 0) return null;
+    if (snap(s) !== sent) {
+      if (!quiet) toast(T("这个规格在处理期间被改动了，所以结果没有套用。请再做一次。", "The spec was edited while this was being worked out, so the result was not applied. Do it again."), "warn");
+      return null;
+    }
+    return { i };
+  }
+  // where the models go: choosing another mod drops a source id typed for the one before
+  function setTargetMod(info, folder) {
+    const was = state.modSel;
+    state.modInfo = info || null;
+    state.modSel = info ? (folder || info.folder) : (folder || null);
+    if (state.modSel !== was) state.source_id = "";
+  }
+
   // ------------------------------------------------------------------ rendering
   function render() {
     if (!root) return;
@@ -923,38 +1012,46 @@ void main() {
     const el = root && root.querySelector("#te-problems");
     if (!el) return;
     const p = state.problems || { errors: [], warnings: [] };
+    const notes = notesOf(cur()); // (said when the spec was loaded)
     const rows = [];
     if (state.buildError) rows.push(`<div class="te-prob te-err">${icon("i-x-circle")}<span>${esc(state.buildError)}</span></div>`);
-    for (const e of p.errors.slice(0, 12)) rows.push(`<div class="te-prob te-err" data-path="${esc(dotPath(e.path))}">${icon("i-x-circle")}<span><span class="te-path">${esc(e.path)}</span>${esc(T(e.zh, e.en))}</span></div>`);
-    for (const w of p.warnings.slice(0, 12)) rows.push(`<div class="te-prob te-warn" data-path="${esc(dotPath(w.path))}">${icon("i-alert")}<span><span class="te-path">${esc(w.path)}</span>${esc(T(w.zh, w.en))}</span></div>`);
-    for (const l of state.limits || []) rows.push(`<div class="te-prob te-err">${icon("i-x-circle")}<span>${esc(l)}</span></div>`);
+    const where = (x) => (x && typeof x === "object" && x.path ? x.path : "");
+    const line = (x, cls, ic) => `<div class="te-prob ${cls}"${where(x) ? ` data-path="${esc(dotPath(where(x)))}"` : ""}>${icon(ic)}<span>${where(x) ? `<span class="te-path">${esc(where(x))}</span>` : ""}${esc(say(x))}</span></div>`;
+    for (const e of p.errors.slice(0, 12)) rows.push(line(e, "te-err", "i-x-circle"));
+    for (const w of p.warnings.slice(0, 12)) rows.push(line(w, "te-warn", "i-alert"));
+    for (const n of notes) rows.push(line(n, "te-warn", "i-alert"));
+    for (const l of state.limits || []) rows.push(line(l, "te-err", "i-x-circle"));
     if (p.errors.length > 12 || p.warnings.length > 12) rows.push(`<div class="te-prob">${icon("i-info")}<span>${esc(T("还有更多，修好上面的再看。", "There are more; fix these first."))}</span></div>`);
     el.innerHTML = rows.join("");
     const slot = root.querySelector("#te-stale-slot");
     if (slot) {
       const first = p.errors[0];
-      slot.innerHTML = first || state.buildError ? `<div class="te-stale">${icon("i-alert")}<span>${esc(T("规格有错误，预览停在上一次能生成的样子：", "The spec has errors; the preview shows the last model that could be built: "))}${esc(first ? first.path + " — " + T(first.zh, first.en) : state.buildError)}</span></div>` : "";
+      slot.innerHTML = first || state.buildError ? `<div class="te-stale">${icon("i-alert")}<span>${esc(T("规格有错误，预览停在上一次能生成的样子：", "The spec has errors; the preview shows the last model that could be built: "))}${esc(first ? (where(first) ? where(first) + " — " : "") + say(first) : state.buildError)}</span></div>` : "";
     }
-    // mark fields
+    // mark fields (looked for in the form only: the rows above carry the same data-path, and a path that has no
+    // field of its own would find its own row instead of the field it belongs to)
     root.querySelectorAll(".te-bad, .te-warned").forEach((x) => x.classList.remove("te-bad", "te-warned"));
+    const form = root.querySelector(".te-form");
     const mark = (list, cls) => {
       for (const e of list) {
-        const path = dotPath(e.path);
-        let el2 = root.querySelector(`[data-path="${CSS.escape(path)}"]`);
+        const path = dotPath(where(e));
+        if (!path || !form) continue; // (a sentence about the whole model: no field to mark)
+        let el2 = form.querySelector(`[data-path="${CSS.escape(path)}"]`);
         if (!el2) {
           const parts = path.split(".");
-          while (parts.length > 1 && !el2) { parts.pop(); el2 = root.querySelector(`[data-path="${CSS.escape(parts.join("."))}"]`); }
+          while (parts.length > 1 && !el2) { parts.pop(); el2 = form.querySelector(`[data-path="${CSS.escape(parts.join("."))}"]`); }
         }
         if (el2) el2.classList.add(cls);
       }
     };
     mark(p.warnings, "te-warned");
+    mark(notes, "te-warned");
     mark(p.errors, "te-bad");
     // counts on group heads
     root.querySelectorAll(".te-group").forEach((g) => {
       const cnt = g.querySelector(".te-count");
       if (!cnt) return;
-      const nb = g.querySelectorAll(".te-bad").length, nw = g.querySelectorAll(".te-warned").length;
+      const nb = g.querySelectorAll(".te-bad, .te-unparsed").length, nw = g.querySelectorAll(".te-warned").length;
       cnt.className = "te-count" + (nb ? " te-has-err" : nw ? " te-has-warn" : "");
       cnt.textContent = nb ? T(`${nb} 处错误`, `${nb} error${nb > 1 ? "s" : ""}`) : nw ? T(`${nw} 处提醒`, `${nw} warning${nw > 1 ? "s" : ""}`) : "";
     });
@@ -1042,8 +1139,14 @@ void main() {
       <button type="button" class="btn btn-sm btn-ghost" data-act="mat-add">+ ${esc(T("添加材质", "Add material"))}</button></div></div>`;
   }
 
+  // the GLB files of an imported model, one per level of detail (a spec made by hand may hold anything there:
+  // what is not a list counts as none, and the checks under the preview say so)
+  const lodsOf = (s) => {
+    const l = s && s.import && typeof s.import === "object" ? s.import.lods : null;
+    return (Array.isArray(l) ? l : []).concat([null, null, null]).slice(0, 3).map((p) => (typeof p === "string" && p ? p : null));
+  };
   function lodFilesHTML(s) {
-    const lods = ((s.import || {}).lods || []).concat([null, null, null]).slice(0, 3);
+    const lods = lodsOf(s);
     const base = (p) => String(p || "").split(/[\\/]/).pop();
     return `<div class="te-field te-wide" data-path="import.lods"><span class="te-lab">${esc(T("GLB 文件（每个细节层级）", "GLB files (one per level of detail)"))}</span>
       ${lods.map((p, i) => `<div class="te-lodrow"><b>LOD${i}</b>
@@ -1097,9 +1200,26 @@ void main() {
     const s = cur();
     if (!s) { host.innerHTML = ""; return; }
     const scroll = host.closest(".te-left") ? window.scrollY : 0;
-    host.innerHTML = schema(s).map((g, gi) => `<details class="card te-group" data-g="${g.id}" style="--i:${Math.min(gi, 6)}"${state.open.has(g.id) ? " open" : ""}>
+    // A spec written by hand (a file, the JSON box) may hold anything. A part of it that is not in the shape the form
+    // draws must not take the page down with it: that group says so, the others are drawn, the whole spec as JSON
+    // can always be put right, and the checks under the preview (the backend's) say what is wrong.
+    const unreadable = `<div class="te-gnote">${esc(T("规格的这一部分不是表单能显示的样子，所以这里显示不出来。请在最下面“高级：整个规格的 JSON”里改正；预览下方的检查会指出哪里不对。",
+      "This part of the spec is not in the shape the form shows, so it cannot be drawn here. Put it right under Advanced: the whole spec as JSON, at the bottom; the checks under the preview say what is wrong."))}</div>`;
+    let groups = formGroups(s);
+    if (!groups) {
+      groups = [{ id: "unreadable", l: ["规格", "Spec"], broken: true, f: [] },
+        { id: "advanced", l: ["高级：整个规格的 JSON", "Advanced: the whole spec as JSON"], f: [{ p: "", t: "json", w: 1, l: ["规格", "Spec"], big: 1 }] }];
+      state.open.add("unreadable"); state.open.add("advanced");
+    }
+    host.innerHTML = groups.map((g, gi) => {
+      let body = unreadable;
+      if (!g.broken) {
+        try { body = g.f.filter(Boolean).map((f) => fieldHTML(f, s)).join(""); } catch (err) { body = unreadable; }
+      }
+      return `<details class="card te-group" data-g="${g.id}" style="--i:${Math.min(gi, 6)}"${state.open.has(g.id) ? " open" : ""}>
       <summary>${icon("i-chevron", "te-chev")}<span>${esc(TT(g.l))}</span><span class="te-count"></span></summary>
-      <div class="te-gbody">${g.f.filter(Boolean).map((f) => fieldHTML(f, s)).join("")}</div></details>`).join("");
+      <div class="te-gbody">${body}</div></details>`;
+    }).join("");
     host.querySelectorAll("details.te-group").forEach((d) => d.addEventListener("toggle", () => { if (d.open) state.open.add(d.dataset.g); else state.open.delete(d.dataset.g); }));
     window.scrollTo(window.scrollX, scroll);
     renderProblems();
@@ -1241,13 +1361,7 @@ void main() {
 
   // ------------------------------------------------------------------ export panel
   function exportHTML() {
-    const mods = (state.mods && state.mods.mods) || [];
-    const groupsOf = [["local", T("本地模组", "Local mods")], ["other", T("其它文件夹", "Other folders")], ["workshop", T("创意工坊", "Workshop")], ["game", T("游戏自带", "The game's own")]];
-    const opts = groupsOf.map(([src, label]) => {
-      const list = mods.filter((m) => m.source === src);
-      if (!list.length) return "";
-      return `<optgroup label="${esc(label)}">${list.map((m) => `<option value="${esc(m.folder)}"${state.modSel === m.folder ? " selected" : ""}>${esc(m.name)}${m.source === "workshop" ? " · " + esc(m.id) : ""} (${m.units.length})</option>`).join("")}</optgroup>`;
-    }).join("");
+    const opts = modOptionsHTML(state.modSel);
     const info = state.modInfo;
     let infoHTML = `<div class="te-modinfo"><span class="te-hint">${esc(T("先选一个模组，或选择文件夹。", "Pick a mod first, or choose a folder."))}</span></div>`;
     if (info) {
@@ -1259,8 +1373,10 @@ void main() {
         <div class="te-badges">${badge(info.source === "workshop" ? "info" : "accent", srcLabel)}
           ${info.scanned_by_addon ? badge("ok", T("附加组件会读", "The add-on reads it")) : badge("warn", T("附加组件目前不读这里", "The add-on does not read this yet"))}
           ${info.protected ? badge("warn", T("Steam/游戏管理的文件夹", "Managed by Steam / the game")) : ""}
-          ${info.nimby3d ? badge("accent", T(`已有 ${info.models.length} 个模型`, `${info.models.length} model${info.models.length === 1 ? "" : "s"} already`)) : ""}</div>
-        <div class="te-hint">${esc(T("车辆：", "Units: "))}${info.units.map((u) => esc(u.id) + (u.has_model ? " ✓" : "")).join(", ") || esc(T("（mod.txt 里没有 [TrainUnit]）", "(no [TrainUnit] in mod.txt)"))}</div>
+          ${info.nimby3d ? badge("accent", T(`已有 ${info.models.length} 个模型`, `${info.models.length} model${info.models.length === 1 ? "" : "s"} already`)) : ""}
+          ${info.unreadable ? badge("danger", T("读不了", "Cannot be read")) : ""}</div>
+        ${modProblemHTML(info)}
+        ${info.unreadable ? "" : `<div class="te-hint">${esc(T("车辆：", "Units: "))}${info.units.map((u) => esc(u.id) + (u.has_model ? " ✓" : "")).join(", ") || esc(T("（mod.txt 里没有 [TrainUnit]）", "(no [TrainUnit] in mod.txt)"))}</div>`}
         <div class="te-row"><button type="button" class="btn btn-sm btn-ghost" data-act="check-mod">${icon("i-search")}${esc(T("检查模组", "Check mod"))}</button>
           ${info.nimby3d ? `<button type="button" class="btn btn-sm btn-ghost" data-act="mod-specs">${icon("i-file")}${esc(T("载入模组里的规格", "Load specs from the mod"))}</button>` : ""}</div>
       </div>`;
@@ -1270,9 +1386,10 @@ void main() {
       const units = info ? info.units : [];
       const u = units.find((x) => x.id === s.unit_id);
       const sel = `<select class="te-sel" data-act="map" data-i="${i}">${units.map((x) => `<option value="${esc(x.id)}"${x.id === s.unit_id ? " selected" : ""}>${esc(x.id)}${x.name && x.name !== x.id ? " — " + esc(x.name) : ""}</option>`).join("")}
-        ${u || !info ? "" : `<option value="${esc(s.unit_id)}" selected>${esc(s.unit_id)} ${esc(T("（不在 mod.txt 里）", "(not in mod.txt)"))}</option>`}</select>`;
+        ${u || !info ? "" : `<option value="${esc(s.unit_id)}" selected>${esc(s.unit_id)}${info.unreadable ? "" : " " + esc(T("（不在 mod.txt 里）", "(not in mod.txt)"))}</option>`}</select>`;
       let note = "";
-      if (info && !u) note = `<div class="te-mapnote">${icon("i-alert")}${esc(T("这个 id 不在模组的 mod.txt 里：没有车辆会用它。从列表里选一个。", "This id is not in the mod's mod.txt: no vehicle would use it. Pick one from the list."))}</div>`;
+      if (info && info.unreadable) note = ""; // (its units are not known: nothing is said about them)
+      else if (info && !u) note = `<div class="te-mapnote">${icon("i-alert")}${esc(T("这个 id 不在模组的 mod.txt 里：没有车辆会用它。从列表里选一个。", "This id is not in the mod's mod.txt: no vehicle would use it. Pick one from the list."))}</div>`;
       else if (u && (Math.abs(u.length - s.length) > 0.05 || (u.width && Math.abs(u.width - s.width) > 0.05))) {
         note = `<div class="te-mapnote">${icon("i-alert")}${esc(T(`mod.txt 里 ${u.id} 是 ${u.length} × ${u.width} 米，规格是 ${s.length} × ${s.width} 米`, `mod.txt has ${u.id} at ${u.length} × ${u.width} m, the spec is ${s.length} × ${s.width} m`))}
           <button type="button" class="btn btn-sm btn-ghost" data-act="fit-unit" data-i="${i}">${esc(T("拉伸到这个尺寸", "Stretch to fit"))}</button></div>`;
@@ -1313,8 +1430,8 @@ void main() {
     if (!chk) return "";
     const good = chk.valid;
     const lines = (chk.log_lines || []).map((l) => "vehicle models: " + l).join("\n");
-    const probs = (chk.problems || []).map((p) => `<div class="te-prob te-err">${icon("i-x-circle")}<span>${esc(T(p.zh, p.en))}</span></div>`).join("");
-    const warns = (chk.warnings || []).map((p) => `<div class="te-prob te-warn">${icon("i-alert")}<span>${esc(T(p.zh, p.en))}</span></div>`).join("");
+    const probs = (chk.problems || []).map((p) => `<div class="te-prob te-err">${icon("i-x-circle")}<span>${esc(say(p))}</span></div>`).join("");
+    const warns = (chk.warnings || []).map((p) => `<div class="te-prob te-warn">${icon("i-alert")}<span>${esc(say(p))}</span></div>`).join("");
     const head = !good ? T("附加组件不会全部用上", "The add-on will not use all of these")
       : chk.scanned_by_addon ? T("附加组件会用这些模型", "The add-on will use these models")
         : T("清单和模型都合格，但附加组件目前不读这个文件夹", "Manifest and models are valid, but the add-on does not read this folder yet");
@@ -1328,7 +1445,7 @@ void main() {
     if (!r) return "";
     if (r.kind === "check") return checkHTML(r.check);
     const files = (r.written || []).map((f) => `<li title="${esc(f.sha256)}">${esc(f.name)} <span>${kb(f.bytes)}</span></li>`).join("");
-    const warns = (r.warnings || []).map((w) => `<div class="te-prob te-warn">${icon("i-alert")}<span>${esc(w)}</span></div>`).join("");
+    const warns = (r.warnings || []).map((w) => `<div class="te-prob te-warn">${icon("i-alert")}<span>${esc(say(w))}</span></div>`).join("");
     return `<div class="te-res te-good"><h3>${icon("i-check-circle")}${esc(T(`已写入 ${r.written.length} 个文件`, `${r.written.length} files written`))}</h3>
       <div class="te-path" style="font:11.5px var(--mono);color:var(--text-2);overflow-wrap:anywhere">${esc(r.nimby3d)}</div>
       <ul class="te-files">${files}</ul>
@@ -1363,15 +1480,17 @@ void main() {
     const my = ++seq;
     const spec = clone(s);
     const lod = state.lod;
+    // an answer is shown only if no later one was asked for and the spec it is about is still the one shown
+    const late = () => my !== seq || cur() !== s;
     setBusy(true);
     try {
       const v = await api("validate", { spec });
-      if (my !== seq) return;
+      if (late()) return;
       state.problems = { errors: v.errors || [], warnings: v.warnings || [] };
       state.buildError = null;
       if (v.valid) {
         const p = await api("preview", { spec, lod });
-        if (my !== seq) return;
+        if (late()) return;
         state.stats = p.stats;
         state.report = p.report || null;
         state.problems.warnings = p.warnings || state.problems.warnings;
@@ -1385,7 +1504,7 @@ void main() {
         state.built = true;
       }
     } catch (e) {
-      if (my !== seq) return;
+      if (late()) return;
       state.buildError = errMsg(e);
     } finally {
       setBusy(false);
@@ -1395,18 +1514,61 @@ void main() {
   }
 
   // ------------------------------------------------------------------ changing the spec
-  function markDirty() {
-    state.dirty[state.cur] = true;
-    const tab = root && root.querySelector(`.te-tab[data-i="${state.cur}"]`);
-    if (tab && !tab.querySelector(".te-dot")) tab.insertAdjacentHTML("afterbegin", `<span class="te-dot"></span>`);
+  function markDirty(i) {
+    if (i === undefined) i = state.cur;
+    state.dirty[i] = true;
+    const tab = root && root.querySelector(`.te-tab[data-i="${i}"]`);
+    if (tab && !tab.querySelector(".te-dot")) tab.insertAdjacentHTML("afterbegin", `<span class="te-dot" title="${esc(T("有未保存的修改", "Unsaved changes"))}"></span>`);
   }
 
+  // put a spec in tab i (the one shown when none is given)
   function setSpec(spec, i) {
     if (i === undefined) i = state.cur;
+    const old = state.specs[i];
+    if (old && loadNotes.has(old) && spec && typeof spec === "object") loadNotes.set(spec, loadNotes.get(old));
     state.specs[i] = spec;
-    markDirty();
+    markDirty(i);
+    if (i !== state.cur) return; // (another tab is shown; this one is drawn when it is chosen)
     renderForm();
     schedule(120);
+  }
+
+  // Ask the backend for a changed copy of a spec (fit, arrange) and put it where the spec is. The copy is made from
+  // what was sent, so it is not used when the spec was closed or edited before the answer came. True when put.
+  async function rework(s, method, args) {
+    const sent = snap(s);
+    const fresh = await api(method, Object.assign({ spec: JSON.parse(sent) }, args));
+    const at = stillAsSent(s, sent);
+    if (!at) return false;
+    setSpec(fresh, at.i);
+    return true;
+  }
+
+  // A number field whose text cannot be read (see parseNum, parseList) is marked, and says why, until it can; the
+  // spec keeps the value it had. (Its own mark: te-bad is the backend's, and renderProblems takes that one off.)
+  function markUnread(el, unread) {
+    el.classList.toggle("te-unparsed", unread);
+    if (unread) {
+      el.title = el.dataset.t === "list"
+        ? T("读不出这一列数字，规格里还是原来的值。各项用逗号、分号或空格分开，小数用点（2.5）；要写小数逗号，各项之间就用分号或空格（7,5; 2,5）。",
+          "This list could not be read, so the spec keeps the value it had. Separate the numbers with commas, semicolons or spaces and write decimals with a point (2.5); with decimal commas, separate the numbers with semicolons or spaces (7,5; 2,5).")
+        : T("读不出这个数字，规格里还是原来的值。小数用点（2.5）；像 1,234 这样可能是千位分隔的写法不接受。",
+          "This number could not be read, so the spec keeps the value it had. Write decimals with a point (2.5); a comma that could group thousands (1,234) is not taken.");
+      el.dataset.unread = "1";
+    } else if (el.dataset.unread) {
+      el.removeAttribute("title");
+      delete el.dataset.unread;
+    }
+  }
+  // on leaving such a field: it shows what was read, written the way the page writes it (false: nothing was read)
+  function showRead(el) {
+    const list = el.dataset.t === "list";
+    const v = list ? parseList(el.value) : parseNum(el.value);
+    markUnread(el, v === null);
+    if (v === null) return false;
+    const text = list ? v.join(", ") : fmtNum(v);
+    if (el.value !== text) el.value = text;
+    return true;
   }
 
   function onInput(e) {
@@ -1427,15 +1589,10 @@ void main() {
     const s = cur();
     if (!s) return;
     if (t === "text") { setPath(s, path, el.value); if (path === "unit_id") { const tab = root.querySelector(`.te-tab[data-i="${state.cur}"]`); if (tab) tab.childNodes.forEach((n) => { if (n.nodeType === 3 && n.textContent.trim()) n.textContent = el.value || "?"; }); } }
-    else if (t === "num") {
-      const v = parseNum(el.value);
-      if (v === null) { el.classList.add("te-bad"); return; }
-      el.classList.remove("te-bad");
-      setPath(s, path, v);
-    } else if (t === "list") {
-      const v = parseList(el.value);
-      if (v === null) { el.classList.add("te-bad"); return; }
-      el.classList.remove("te-bad");
+    else if (t === "num" || t === "list") {
+      const v = t === "list" ? parseList(el.value) : parseNum(el.value);
+      markUnread(el, v === null);
+      if (v === null) return;
       setPath(s, path, v);
     } else if (t === "color") {
       setPath(s, path, linOf(el.value));
@@ -1484,6 +1641,9 @@ void main() {
     const s = cur();
     if (!s) return;
     if (t === "num" || t === "list" || t === "text" || t === "color") {
+      // (a field that could not be read keeps its text and its mark: drawing the form again would put the old value
+      // back as if nothing had been typed)
+      if ((t === "num" || t === "list") && !showRead(el)) return;
       if (path === "doors.centers" && (s.doors.centers || []).length && typeof s.doors.width !== "number") {
         s.doors = Object.assign(doorDefaults(s), s.doors);
       }
@@ -1525,20 +1685,24 @@ void main() {
 
   function findField(path) {
     const s = cur();
-    for (const g of schema(s)) for (const f of g.f) if (f && f.p === path) return f;
+    for (const g of formGroups(s) || []) for (const f of g.f) if (f && f.p === path) return f;
     return null;
   }
 
   async function changeStyle(style) {
     const s = cur();
     const ok = await ctx.confirm({ title: T("换车体样式？", "Change the body style?"), body: T("车体会换成这种样式的默认车体（车辆 id、名称和材质保留）。", "The body is replaced by this style's default (the unit id, name and materials are kept)."), ok: T("更换", "Change") });
-    if (!ok) { renderForm(); return; }
+    if (tabOf(s) < 0) return;
+    if (!ok) { if (cur() === s) renderForm(); return; }
     try {
       const kind = style === "hood" ? "locomotive" : (s.kind === "locomotive" ? "locomotive" : s.kind);
       const fresh = await api("new_spec", { kind, style });
+      const i = tabOf(s);
+      if (i < 0) return; // (closed meanwhile)
+      // (the new body does not come from the old one, so what was typed meanwhile into the id, name or materials is kept)
       fresh.unit_id = s.unit_id; fresh.label = s.label; fresh.materials = s.materials;
-      setSpec(fresh);
-    } catch (e) { toast(errMsg(e), "danger"); renderForm(); }
+      setSpec(fresh, i);
+    } catch (e) { toast(errMsg(e), "danger"); if (cur() === s) renderForm(); }
   }
 
   async function onClick(e) {
@@ -1555,11 +1719,16 @@ void main() {
       case "tab": state.cur = Number(btn.dataset.i); state.stats = null; render(); schedule(10); break;
       case "close-tab": {
         e.stopPropagation();
-        const i = Number(btn.dataset.i);
-        if (state.dirty[i] && !(await ctx.confirm({ title: T("关闭这一页？", "Close this tab?"), body: T("这个规格有未保存的修改。", "This spec has unsaved changes."), ok: T("关闭", "Close"), danger: true }))) return;
+        const closing = state.specs[Number(btn.dataset.i)];
+        if (!closing) break;
+        if (state.dirty[tabOf(closing)] && !(await ctx.confirm({ title: T("关闭这一页？", "Close this tab?"), body: T("这个规格有未保存的修改。", "This spec has unsaved changes."), ok: T("关闭", "Close"), danger: true }))) return;
+        const i = tabOf(closing);
+        if (i < 0) break;
+        const shown = cur();
         state.specs.splice(i, 1); state.dirty.splice(i, 1);
         defaultIncludes();
-        state.cur = Math.max(0, Math.min(state.cur, state.specs.length - 1));
+        // (the tab that was shown stays shown; when it is the one closed, the one that takes its place)
+        state.cur = shown !== closing && tabOf(shown) >= 0 ? tabOf(shown) : Math.max(0, Math.min(i, state.specs.length - 1));
         render(); schedule(10);
         break;
       }
@@ -1599,13 +1768,13 @@ void main() {
       case "stretch": {
         const L = parseNum(root.querySelector("#te-st-l").value), W = parseNum(root.querySelector("#te-st-w").value), H = parseNum(root.querySelector("#te-st-h").value);
         if (L === null || W === null || H === null) { toast(T("长宽高须为数字", "Length, width and height must be numbers"), "warn"); break; }
-        try { setSpec(await api("fit", { spec: clone(s), length: L, width: W, height: H })); toast(T("已按新尺寸拉伸", "Stretched to the new size"), "ok"); } catch (err) { toast(errMsg(err), "danger"); }
+        try { if (await rework(s, "fit", { length: L, width: W, height: H })) toast(T("已按新尺寸拉伸", "Stretched to the new size"), "ok"); } catch (err) { toast(errMsg(err), "danger"); }
         break;
       }
       case "arrange": {
         const n = parseNum(root.querySelector("#te-ar-n").value), w = parseNum(root.querySelector("#te-ar-w").value), p = parseNum(root.querySelector("#te-ar-p").value);
         if (n === null || w === null || p === null) { toast(T("请填数字", "Numbers, please"), "warn"); break; }
-        try { setSpec(await api("arrange", { spec: clone(s), doors_per_side: Math.round(n), window_width: w, pillar: p })); } catch (err) { toast(errMsg(err), "danger"); }
+        try { await rework(s, "arrange", { doors_per_side: Math.round(n), window_width: w, pillar: p }); } catch (err) { toast(errMsg(err), "danger"); }
         break;
       }
       case "load-spec": await loadSpecFile(); break;
@@ -1616,13 +1785,11 @@ void main() {
       case "check-mod": await checkMod(); break;
       case "mod-specs": await loadModSpecs(); break;
       case "fit-unit": {
-        const i = Number(btn.dataset.i);
-        const u = state.modInfo.units.find((x) => x.id === state.specs[i].unit_id);
+        const sp = state.specs[Number(btn.dataset.i)];
+        const u = sp && state.modInfo && (state.modInfo.units || []).find((x) => x.id === sp.unit_id);
         if (!u) break;
         try {
-          state.specs[i] = await api("fit", { spec: clone(state.specs[i]), length: u.length, width: u.width || null });
-          state.dirty[i] = true;
-          render(); schedule(20);
+          if (await rework(sp, "fit", { length: u.length, width: u.width || null })) { render(); schedule(20); }
         } catch (err) { toast(errMsg(err), "danger"); }
         break;
       }
@@ -1636,7 +1803,7 @@ void main() {
       case "use-unit": await useUnit(); break;
       case "import-glb": await importGlb(); break;
       case "pick-glb": await pickGlb(Number(btn.dataset.lod)); break;
-      case "clear-glb": { const lods = (s.import.lods || []).concat([null, null, null]).slice(0, 3); lods[Number(btn.dataset.lod)] = null; s.import.lods = lods; setSpec(s); break; }
+      case "clear-glb": { const lods = lodsOf(s); lods[Number(btn.dataset.lod)] = null; if (!s.import || typeof s.import !== "object") s.import = {}; s.import.lods = lods; setSpec(s); break; }
       case "place": placeOnRails(); break;
       default: break;
     }
@@ -1658,17 +1825,20 @@ void main() {
 
   function focusPath(path) {
     if (!root) return;
-    let el = root.querySelector(`[data-path="${CSS.escape(path)}"]`);
+    // The field is looked for in the form only (the row that was clicked carries the same data-path and would be
+    // found instead). A part of the spec that is edited as JSON has a box of its own: data-json. Closed groups are
+    // in the page too, so a field that is not found has no place in the form at all (only the whole spec's JSON
+    // shows it, or its group could not be drawn): then the JSON of the whole spec is the place.
+    const form = root.querySelector(".te-form");
+    if (!form) return;
+    const find = (p) => form.querySelector(`[data-path="${CSS.escape(p)}"], [data-json="${CSS.escape(p)}"]`);
+    let el = find(path);
     const parts = path.split(".");
-    while (!el && parts.length > 1) { parts.pop(); el = root.querySelector(`[data-path="${CSS.escape(parts.join("."))}"]`); }
+    while (!el && parts.length > 1) { parts.pop(); el = find(parts.join(".")); }
     if (!el) {
-      // a group that is closed, or a path only the JSON shows: open the group that has it
-      for (const g of schema(cur())) {
-        if (g.f.some((f) => f && f.p && path.startsWith(String(f.p)))) { state.open.add(g.id); renderForm(); return focusPath(path); }
-      }
       state.open.add("advanced");
       renderForm();
-      const adv = root.querySelector('details[data-g="advanced"]');
+      const adv = root.querySelector('.te-form details[data-g="advanced"]');
       if (adv) adv.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
@@ -1685,8 +1855,9 @@ void main() {
     return ctx.confirm({ title: T("放弃未保存的修改？", "Discard unsaved changes?"), body: T("打开的规格有未保存的修改，会被替换。", "The open specs have unsaved changes; they will be replaced."), ok: T("放弃并继续", "Discard and continue"), danger: true });
   }
 
+  // true when the example was opened
   async function loadExample(name) {
-    if (!(await guardDirty())) return;
+    if (!(await guardDirty())) return false;
     try {
       const ex = await api("load_example", { name });
       state.specs = ex.specs;
@@ -1698,12 +1869,13 @@ void main() {
       state.result = null;
       if (ex.info && ex.info.mod && ex.info.mod.workshop_id && state.mods) {
         const m = state.mods.mods.find((x) => x.id === ex.info.mod.workshop_id);
-        if (m) { state.modSel = m.folder; state.modInfo = m; defaultIncludes(); }
+        if (m) { setTargetMod(m); defaultIncludes(); }
       }
       if (viewer) viewer.payload = null;
       render();
       schedule(10);
-    } catch (e) { toast(errMsg(e), "danger"); }
+      return true;
+    } catch (e) { toast(errMsg(e), "danger"); return false; }
   }
 
   async function newSpec(v) {
@@ -1721,12 +1893,18 @@ void main() {
     } catch (e) { toast(errMsg(e), "danger"); }
   }
 
-  const SPEC_FILTERS = [["Train spec", "*.train.json"], ["JSON", "*.json"]];
+  // (the names the file dialog shows for its filters, in the page's language at the time it is opened)
+  // (with "all files" given here, the backend does not add its own English one)
+  const allFiles = () => [T("所有文件", "All files"), "*.*"];
+  const specFilters = () => [[T("列车规格", "Train spec"), "*.train.json"], ["JSON", "*.json"], allFiles()];
+  const glbFilters = () => [[T("glTF 二进制模型", "glTF binary"), "*.glb"], allFiles()];
   async function loadSpecFile() {
-    const path = await ctx.pickFile({ title: T("打开列车规格", "Open a train spec"), filters: SPEC_FILTERS });
+    const path = await ctx.pickFile({ title: T("打开列车规格", "Open a train spec"), filters: specFilters() });
     if (!path) return;
     try {
       const r = await api("load_spec", { path });
+      // (what the check says is asked for again when the spec is shown; what was taken out on loading is said only here)
+      const left = keepNotes(r.spec, (r.warnings || []).filter((w) => w && w.path === "import.lods"));
       state.specs.push(r.spec);
       state.dirty.push(false);
       state.cur = state.specs.length - 1;
@@ -1734,20 +1912,25 @@ void main() {
       if (viewer) viewer.payload = null;
       render();
       schedule(10);
-      toast(T("已打开 ", "Opened ") + r.path, "ok");
+      toast(T("已打开 ", "Opened ") + r.path + (left ? T(`；有 ${left} 个 GLB 文件名被略去，见预览下方`, `; ${left} GLB name${left > 1 ? "s were" : " was"} left out, see under the preview`) : ""), left ? "warn" : "ok");
     } catch (e) { toast(errMsg(e), "danger"); }
   }
 
   async function saveSpecFile() {
     const s = cur();
     if (!s) return;
-    const path = await ctx.pickFile({ title: T("保存列车规格", "Save the train spec"), filters: SPEC_FILTERS, save: true, name: (s.unit_id || "train") + ".train.json" });
+    const path = await ctx.pickFile({ title: T("保存列车规格", "Save the train spec"), filters: specFilters(), save: true, name: (s.unit_id || "train") + ".train.json" });
     if (!path) return;
     try {
-      const r = await api("save_spec", { spec: s, path });
-      state.dirty[state.cur] = false;
+      // (the file holds the spec as it was sent: the mark of the tab it came from goes only if that tab is still
+      // open and still reads so, wherever it is by now)
+      const sent = snap(s);
+      const r = await api("save_spec", { spec: JSON.parse(sent), path });
+      const at = stillAsSent(s, sent, true);
+      if (at) state.dirty[at.i] = false;
       render();
-      toast(T("已保存到 ", "Saved to ") + r.path, "ok");
+      if (at || tabOf(s) < 0) toast(T("已保存到 ", "Saved to ") + r.path, "ok");
+      else toast(T(`已保存到 ${r.path}；保存期间又做的修改不在文件里。`, `Saved to ${r.path}; what was changed while it was being saved is not in the file.`), "warn");
     } catch (e) { toast(errMsg(e), "danger"); }
   }
 
@@ -1763,7 +1946,7 @@ void main() {
         if (m) state.modInfo = m;
       } else if (state.exampleName === "go_train") {
         const m = state.mods.mods.find((x) => x.id === "2388066983");
-        if (m) { state.modSel = m.folder; state.modInfo = m; defaultIncludes(); }
+        if (m) { setTargetMod(m); defaultIncludes(); }
       }
     } catch (e) {
       state.mods = { mods: [] };
@@ -1807,12 +1990,10 @@ void main() {
     const folder = await ctx.pickFolder({ title: T("选择模组文件夹（里面有 mod.txt）", "Choose a mod folder (with mod.txt in it)") });
     if (!folder) return;
     try {
-      state.modInfo = await api("mod_info", { folder });
-      state.modSel = state.modInfo.folder;
+      setTargetMod(await api("mod_info", { folder }));
       defaultIncludes();
       if (state.mods && !state.mods.mods.some((m) => m.folder === state.modInfo.folder)) state.mods.mods.push(state.modInfo);
       state.result = null;
-      state.source_id = "";
       pickDefaultUnit();
       renderTarget();
       renderExport();
@@ -1833,13 +2014,15 @@ void main() {
     try {
       const r = await api("read_mod_models", { folder: state.modInfo.folder });
       if (!r.specs.length) { toast(T("这个模组里没有编辑器规格（*.train.json）", "This mod has no editor specs (*.train.json)"), "info"); return; }
-      for (const x of r.specs) { state.specs.push(x.spec); state.dirty.push(false); }
+      let left = 0;
+      for (const x of r.specs) { left += keepNotes(x.spec, x.warnings); state.specs.push(x.spec); state.dirty.push(false); }
       state.cur = state.specs.length - r.specs.length;
       defaultIncludes();
       if (viewer) viewer.payload = null;
       render();
       schedule(10);
-      toast(T(`载入了 ${r.specs.length} 个规格`, `Loaded ${r.specs.length} spec${r.specs.length > 1 ? "s" : ""}`), "ok");
+      toast(T(`载入了 ${r.specs.length} 个规格`, `Loaded ${r.specs.length} spec${r.specs.length > 1 ? "s" : ""}`)
+        + (left ? T(`；有 ${left} 个 GLB 文件名被略去，见各规格预览下方`, `; ${left} GLB name${left > 1 ? "s were" : " was"} left out, see under each spec's preview`) : ""), left ? "warn" : "ok");
     } catch (e) { toast(errMsg(e), "danger"); }
   }
 
@@ -1865,12 +2048,21 @@ void main() {
       const ok = await ctx.confirm({ title: T("导出模型？", "Export the models?"), body: T(`写入 ${info.folder}\\nimby3d：${names}`, `Into ${info.folder}\\nimby3d: ${names}`), ok: T("导出", "Export") });
       if (!ok) return;
     }
+    // (the question was open for a while: what it named must still be what is open, and go into the same mod)
+    if (!state.modInfo || state.modInfo.folder !== info.folder || chosen.some((s) => tabOf(s) < 0)) {
+      toast(T("打开的规格或目标模组在确认期间变了，所以没有导出。请再点一次导出。", "The open specs or the target mod changed while the question was open, so nothing was exported. Press Export again."), "warn");
+      return;
+    }
     const btn = root.querySelector('[data-act="export"]');
     if (btn) { btn.disabled = true; btn.querySelector(".label").textContent = T("正在导出……", "Exporting…"); }
+    // what is sent, as text: the "unsaved" mark of a spec goes only when its file was written into the mod (the
+    // "include the spec" box) and the spec still reads as it was sent; what was typed during the export is not in the file
+    const sent = chosen.map(snap);
+    const withSpec = !!state.includeSpec;
     try {
-      const r = await api("export", { spec_or_specs: chosen, mod_folder: info.folder, source_workshop_id: source, glb: state.glb, allow_protected: allowProtected, include_spec: state.includeSpec, include_sources: state.includeSources });
+      const r = await api("export", { spec_or_specs: sent.map((x) => JSON.parse(x)), mod_folder: info.folder, source_workshop_id: source, glb: state.glb, allow_protected: allowProtected, include_spec: withSpec, include_sources: state.includeSources });
       state.result = Object.assign({ kind: "export" }, r);
-      state.specs.forEach((s, i) => { if (state.include[i] !== false) state.dirty[i] = false; });
+      if (withSpec) chosen.forEach((s, k) => { const at = stillAsSent(s, sent[k], true); if (at) state.dirty[at.i] = false; });
       try { await loadMods(true); } catch (e) { /* the list is only a convenience */ }
       render();
       const ck = r.check || {};
@@ -1889,12 +2081,18 @@ void main() {
   function modOptionsHTML(sel) {
     const mods = (state.mods && state.mods.mods) || [];
     const groupsOf = [["local", T("本地模组", "Local mods")], ["other", T("其它文件夹", "Other folders")], ["workshop", T("创意工坊", "Workshop")], ["game", T("游戏自带", "The game's own")]];
+    // (a mod that could not be read has no units to count: it says so, rather than look like an empty mod)
+    const count = (m) => (m.unreadable ? T("读不了", "cannot be read") : (m.units || []).length);
     return groupsOf.map(([src, label]) => {
       const list = mods.filter((m) => m.source === src);
       if (!list.length) return "";
-      return `<optgroup label="${esc(label)}">${list.map((m) => `<option value="${esc(m.folder)}"${sel === m.folder ? " selected" : ""}>${esc(m.name)}${m.source === "workshop" ? " · " + esc(m.id) : ""} (${m.units.length})</option>`).join("")}</optgroup>`;
+      return `<optgroup label="${esc(label)}">${list.map((m) => `<option value="${esc(m.folder)}"${sel === m.folder ? " selected" : ""}>${esc(m.name)}${m.source === "workshop" ? " · " + esc(m.id) : ""} (${esc(count(m))})</option>`).join("")}</optgroup>`;
     }).join("");
   }
+
+  // what is wrong with reading a mod (its "problem": the whole mod when "unreadable", else its nimby3d/manifest.json)
+  const modProblemHTML = (info) => (info && info.problem
+    ? `<div class="te-prob ${info.unreadable ? "te-err" : "te-warn"}">${icon(info.unreadable ? "i-x-circle" : "i-alert")}<span>${esc(say(info.problem))}</span></div>` : "");
 
   const selUnit = () => ((state.modInfo && state.modInfo.units) || []).find((u) => u.id === state.unitSel) || null;
 
@@ -1904,6 +2102,7 @@ void main() {
     const u = selUnit();
     const s = cur();
     let facts = `<span class="te-hint">${esc(T("选一个模组和其中的车辆：编辑器读它的 mod.txt（id、长、宽和精灵图片）。", "Choose a mod and one of its units: the editor reads its mod.txt (id, length, width and sprite pictures)."))}</span>`;
+    if (info && info.problem && (info.unreadable || !u)) facts = modProblemHTML(info);
     if (u) {
       const same = s && s.unit_id === u.id;
       const dimsOk = s && Math.abs(s.length - u.length) <= 0.05 && (!u.width || Math.abs(s.width - u.width) <= 0.05);
@@ -1918,7 +2117,7 @@ void main() {
         <div class="te-target-title">${icon("i-gamepad")}<b>${esc(T("你的模组和车辆", "Your mod and unit"))}</b></div>
         <select class="te-sel" id="te-tmod" aria-label="${esc(T("模组", "Mod"))}"><option value="">${esc(state.mods ? T("选择一个模组……", "Choose a mod…") : T("正在查找模组……", "Looking for mods…"))}</option>${modOptionsHTML(state.modSel)}</select>
         <button type="button" class="btn btn-sm btn-ghost" data-act="pick-folder">${icon("i-folder")}${esc(T("文件夹……", "Folder…"))}</button>
-        <select class="te-sel" id="te-tunit" aria-label="${esc(T("车辆", "Unit"))}"${info ? "" : " disabled"}>${units.length ? units.map((x) => `<option value="${esc(x.id)}"${x.id === state.unitSel ? " selected" : ""}>${esc(x.id)}${x.name && x.name !== x.id ? " — " + esc(x.name) : ""}</option>`).join("") : `<option value="">${esc(T("（没有车辆）", "(no units)"))}</option>`}</select>
+        <select class="te-sel" id="te-tunit" aria-label="${esc(T("车辆", "Unit"))}"${info ? "" : " disabled"}>${units.length ? units.map((x) => `<option value="${esc(x.id)}"${x.id === state.unitSel ? " selected" : ""}>${esc(x.id)}${x.name && x.name !== x.id ? " — " + esc(x.name) : ""}</option>`).join("") : `<option value="">${esc(info && info.unreadable ? T("（读不了这个模组）", "(the mod cannot be read)") : T("（没有车辆）", "(no units)"))}</option>`}</select>
       </div>
       <div class="te-target-facts">${facts}</div>
     </section>`;
@@ -1959,14 +2158,21 @@ void main() {
         msg += T("（清单里的长宽已改成 mod.txt 的；模型本身不拉伸）", " (the manifest's length and width follow mod.txt; the model itself is not stretched)");
       } else {
         try {
-          const fitted = await api("fit", { spec: clone(s), length: u.length, width: u.width || null });
-          Object.keys(s).forEach((k) => delete s[k]);
-          Object.assign(s, fitted);
-          msg += T(`，并拉伸到 ${u.length} × ${u.width} 米`, `, stretched to ${u.length} × ${u.width} m`);
+          // (the stretched copy is made from what was sent: it takes the spec's place only if the spec is still open
+          // and nothing was typed into it meanwhile; in its place, so the tab stays the same spec)
+          const sent = snap(s);
+          const fitted = await api("fit", { spec: JSON.parse(sent), length: u.length, width: u.width || null });
+          if (stillAsSent(s, sent)) {
+            Object.keys(s).forEach((k) => delete s[k]);
+            Object.assign(s, fitted);
+            msg += T(`，并拉伸到 ${u.length} × ${u.width || "?"} 米`, `, stretched to ${u.length} × ${u.width || "?"} m`);
+          }
         } catch (e) { toast(errMsg(e), "danger"); }
       }
     }
-    state.dirty[state.cur] = true;
+    const i = tabOf(s);
+    if (i < 0) return; // (closed while it was being stretched)
+    state.dirty[i] = true;
     defaultIncludes();
     render();
     schedule(20);
@@ -2015,6 +2221,14 @@ void main() {
     renderSprite();
   }
 
+  // pictures the backend left out of the sprite (more layers, or more bytes in all, than it sends): their file names
+  function skippedHTML(names) {
+    const list = (Array.isArray(names) ? names : []).map(String);
+    if (!list.length) return "";
+    const shown = list.slice(0, 6).join(", ") + (list.length > 6 ? T(` 等 ${list.length} 个`, ` and ${list.length - 6} more`) : "");
+    return `<div class="te-hint" id="te-sprite-skipped" style="padding:0 12px 10px">${esc(T("图片太多或太大，这几层没有显示：", "Too many or too large to show, so these layers were left out: "))}${esc(shown)}</div>`;
+  }
+
   function spriteHTML() {
     const sp = state.sprite;
     const u = selUnit();
@@ -2040,6 +2254,7 @@ void main() {
         <span class="te-read" id="te-sprite-read"></span>
       </div>
       ${sp.missing && sp.missing.length ? `<div class="te-hint" style="padding:0 12px 10px">${esc(T("找不到：", "Not found: "))}${esc(sp.missing.join(", "))}</div>` : ""}
+      ${skippedHTML(sp.skipped)}
     </section>`;
   }
 
@@ -2373,10 +2588,10 @@ void main() {
   async function guideAction(k) {
     const s = cur();
     if (k === "go") {
-      await loadExample("go_train");
+      if (!(await loadExample("go_train"))) return; // (not opened: kept the unsaved specs, or it could not be read)
       const m = state.mods && state.mods.mods.find((x) => x.id === "2388066983");
       if (m) {
-        state.modSel = m.folder; state.modInfo = m; state.unitSel = "mp40_bl";
+        setTargetMod(m); state.unitSel = "mp40_bl";
         defaultIncludes(); render(); await loadSprite();
         toast(T("已打开 GO 示例并选中模组 2388066983 的 mp40_bl", "Opened the GO example with mp40_bl of the mod 2388066983 selected"), "ok");
       } else {
@@ -2413,7 +2628,7 @@ void main() {
       if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
     } else if (k === "arrange2") {
       if (!s || isImport(s) || !isCar(s)) { toast(T("这个车体样式没有可排布的客室门", "This body style has no passenger doors to arrange"), "info"); return; }
-      try { setSpec(await api("arrange", { spec: clone(s), doors_per_side: 2, window_width: ((s.windows || [])[0] || {}).width || 1.2, pillar: 0.5 })); } catch (e) { toast(errMsg(e), "danger"); }
+      try { await rework(s, "arrange", { doors_per_side: 2, window_width: ((s.windows || [])[0] || {}).width || 1.2, pillar: 0.5 }); } catch (e) { toast(errMsg(e), "danger"); }
     } else if (k === "doors-open") {
       state.open01 = 1;
       if (viewer) viewer.setDoors(1, state.side);
@@ -2431,9 +2646,8 @@ void main() {
   }
 
   // ------------------------------------------------------------------ importing a model (GLB)
-  const GLB_FILTERS = [["glTF binary", "*.glb"]];
   async function importGlb() {
-    const path = await ctx.pickFile({ title: T("导入模型（.glb）", "Import a model (.glb)"), filters: GLB_FILTERS });
+    const path = await ctx.pickFile({ title: T("导入模型（.glb）", "Import a model (.glb)"), filters: glbFilters() });
     if (!path) return;
     const u = selUnit();
     try {
@@ -2454,12 +2668,15 @@ void main() {
 
   async function pickGlb(lod) {
     const s = cur();
-    const path = await ctx.pickFile({ title: T(`LOD${lod} 的模型（.glb）`, `The model for LOD${lod} (.glb)`), filters: GLB_FILTERS });
+    const path = await ctx.pickFile({ title: T(`LOD${lod} 的模型（.glb）`, `The model for LOD${lod} (.glb)`), filters: glbFilters() });
     if (!path) return;
-    const lods = ((s.import || {}).lods || []).concat([null, null, null]).slice(0, 3);
+    const i = tabOf(s);
+    if (i < 0) return; // (the tab was closed while the file was being chosen)
+    const lods = lodsOf(s);
     lods[lod] = path;
+    if (!s.import || typeof s.import !== "object") s.import = {};
     s.import.lods = lods;
-    setSpec(s);
+    setSpec(s, i);
   }
 
   function placeOnRails() {
