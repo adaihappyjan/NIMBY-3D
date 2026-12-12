@@ -310,6 +310,15 @@ void gs_cap_track(triangle TrkV v[3], inout TriangleStream<CapOut> s) {
     float3 col; int mat;
     cap_track_look((int)(v[k].kuv.x + 0.5), v[k].c, col, mat);
     o[k] = cap_vertex(v[k].p, v[k].w, v[k].n, col, mat);
+    if (k0 == 16 && v[k].kuv.y >= 1.0) {
+      // Station boards occupy the lower half of the pack's 1024-square atlas.
+      float slot = floor(v[k].kuv.y) - 1.0;
+      float2 origin = float2(fmod(slot, 4.0) * 256.0, 512.0 + floor(slot / 4.0) * 32.0);
+      float2 local = float2(frac(v[k].kuv.y), v[k].kuv.z);
+      o[k].uv = cap_half2((origin + 0.5 + local * float2(255.0, 31.0)) / 1024.0);
+      o[k].mid = cap_half2((origin + float2(128.0, 16.0)) / 1024.0);
+      o[k].c = 0xffffffffu;
+    }
   }
   cap_emit(s, o[0], o[1], o[2], keep);
 }

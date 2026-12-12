@@ -14,7 +14,12 @@ Python's in places (no byte order mark, no NaN, at most 64 levels of nesting) an
 there. The limits are the add-on's: a manifest of at most 1 MB that names at most 512 models, each
 with a length_m of 0.1 to 1000, one file for a level of detail, reaching no further than twice its
 length_m from its middle. What the add-on counts over all packs together (2 GB of files read, 1 GB
-kept, 20000 models) is counted here for this mod alone: the least the add-on would refuse.
+kept, 20000 models, 512 MB of texture files) is counted here for this mod alone: the least the
+add-on would refuse.
+
+A level's textures (its "textures" list, src/vehicle_models.h read_paint and pack_texture, the PNG
+reader of src/model_textures.h) are judged the same way, entry by entry: what cannot be used leaves
+a material its plain colour, is said in the add-on's words, and never turns the model down.
 """
 from __future__ import annotations
 
@@ -22,6 +27,7 @@ import hashlib
 import math
 import re
 import struct
+import zlib
 from pathlib import Path
 
 from .export import plain_name, MAX_UNIT_ID, LENGTH_LEAST, LENGTH_MOST, REACH_LENGTHS, TOO_FAR, NO_LENGTH
@@ -37,6 +43,14 @@ MAX_COMPOSITION_COUNT = 1000    # how many of one unit an entry may ask for (kCo
 LIBRARY_READ = 2 << 30          # files read, all packs together (kLibraryReadBytes): here, this mod's alone
 LIBRARY_KEPT = 1 << 30          # what is kept of them for the card (kLibraryKeptBytes): the same
 VERTEX_BYTES = 52               # one vertex as the add-on keeps it (ModelVertex)
+TEX_VERTEX_BYTES = 12           # ... and what it keeps beside it in a level with textures (ModelTexVertex)
+RANGE_BYTES = 8                 # one run of such a level's triangles (ModelRange)
+TEXTURE_SIDE = 2048             # pixels a side of a texture (model_textures.h, kTextureSide)
+TEXTURE_FILE = 24 << 20         # a texture's file (kTextureFileBytes)
+MODEL_TEXTURES = 16             # the texture files one model may name (kModelTextures)
+VARIANT_TEXTURES = 256          # the entries of one level's list (kVariantTextures)
+LIBRARY_TEXTURES = 512 << 20    # the texture files kept, all packs together (kLibraryTextureBytes): here, this mod's alone
+WRAPS = ("repeat", "clamp", "mirror")
 
 
 # ---------------------------------------------------------------- mod.txt
@@ -328,7 +342,232 @@ def _text(d, key):
     return v if isinstance(v, str) else ""
 
 
+# ---------------------------------------------------------------- textures
+
+def _inflate(packed: bytes, limit: int):
+    """tiles.h's inflate_any: zlib, gzip or raw DEFLATE, told apart by how they begin; None for what cannot be
+    unpacked, ends early or comes to more than `limit` bytes. (The checksum at the end is not looked at.)"""
+    n = len(packed)
+    at = 0
+    if n >= 18 and packed[0] == 0x1f and packed[1] == 0x8b and packed[2] == 8:
+        flags, at = packed[3], 10
+        if flags & 4:
+            if at + 2 > n:
+                return None
+            at += 2 + (packed[at] | (packed[at + 1] << 8))
+        for bit in (8, 16):
+            if flags & bit:
+                while at < n and packed[at] != 0:
+                    at += 1
+                at += 1
+        if flags & 2:
+            at += 2
+        if at >= n:
+            return None
+    elif n >= 2 and (packed[0] & 0x0f) == 8 and ((packed[0] << 8) | packed[1]) % 31 == 0 and (packed[1] & 0x20) == 0:
+        at = 2
+    try:
+        d = zlib.decompressobj(-15)
+        raw = d.decompress(packed[at:], limit + 1)
+    except zlib.error:
+        return None
+    return raw if d.eof and len(raw) <= limit else None
+
+
+def texture_refusal(data: bytes):
+    """Why the add-on would not use a texture file - (its issue code, what the file is in its words) - or None for
+    one it reads: model_textures.h's texture_decode, check for check and word for word."""
+    n = len(data)
+    if n > TEXTURE_FILE:
+        return "texture_too_large", "larger than a texture's file may be (24 MB)"
+    if n < 8 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        return "texture_not_png", "not a PNG file"
+    at = 8
+    w = h = channels = 0
+    header = end = False
+    packed = []
+    while not end:
+        if n - at < 12:
+            return "texture_broken", "a PNG file that ends too early"
+        size = struct.unpack_from(">I", data, at)[0]
+        if size > n - at - 12:
+            return "texture_broken", "a PNG file that ends too early"
+        name = data[at + 4:at + 8]
+        if not header:
+            if name != b"IHDR" or size != 13:
+                return "texture_broken", "a PNG file that does not begin with its header"
+            w, h, depth, colour, packing, filtering, interlace = struct.unpack_from(">IIBBBBB", data, at + 8)
+            if w == 0 or h == 0:
+                return "texture_broken", "a texture of no size"
+            if w > TEXTURE_SIDE or h > TEXTURE_SIDE:
+                return "texture_size", "more than 2048 pixels a side"
+            if depth != 8 or colour not in (2, 6) or packing != 0 or filtering != 0 or interlace != 0:
+                return "texture_format", "not a PNG of 8 bits a channel, RGB or RGBA, without interlacing"
+            channels = 4 if colour == 6 else 3
+            header = True
+        elif name == b"IDAT":
+            packed.append(data[at + 8:at + 8 + size])
+        elif name == b"IEND":
+            end = True
+        at += 12 + size
+    row = w * channels
+    need = (row + 1) * h
+    packed = b"".join(packed)
+    raw = _inflate(packed, need) if packed else None
+    if raw is None or len(raw) != need:
+        return "texture_broken", "a PNG file whose pixels cannot be unpacked, or are not as many as its size says"
+    if max(raw[0::row + 1]) > 4:
+        return "texture_broken", "a PNG file with a row filtered in no known way"
+    return None
+
+
+class _Paint:
+    """What check_manifest keeps of a pack's textures as it goes: VehicleLibrary's PackTextures and its counts."""
+
+    def __init__(self, nd: Path):
+        self.nd = nd
+        self.by_file = {}       # file -> {"sha", "size", "good", "code", "why"}
+        self.by_hash = {}       # hash -> size, of those found good
+        self.texture_bytes = 0
+        self.read_bytes = 0     # (set by check_manifest before each model, read back after it)
+
+    def texture(self, file: str, digest: str) -> dict:
+        """pack_texture: a texture file of the pack, read, hashed and checked once."""
+        seen = self.by_file.get(file)
+        if seen is not None:
+            return seen
+        t = {"sha": "", "size": 0, "good": False, "code": "", "why": ""}
+        data = None
+        if self.read_bytes >= LIBRARY_READ:
+            t.update(code="limit_textures_read", why=f"the packs read before it are as much as is read ({LIBRARY_READ >> 20} MB)")
+        else:
+            try:
+                with open(self.nd / file, "rb") as f:
+                    data = f.read(MAX_MODEL_FILE + 1)
+                if len(data) > MAX_MODEL_FILE:
+                    raise OSError("larger than 64 MB")
+            except (OSError, ValueError):
+                data = None
+                t.update(code="texture_unreadable", why="it cannot be read")
+        if data is not None:
+            self.read_bytes += len(data)
+            if len(data) > TEXTURE_FILE:
+                t.update(code="texture_too_large", why=f"it is larger than a texture's file may be ({TEXTURE_FILE >> 20} MB)")
+            else:
+                t["sha"] = hashlib.sha256(data).hexdigest()
+                t["size"] = len(data)
+                if t["sha"] != digest:
+                    t.update(code="texture_hash_mismatch", why="it is not the file the manifest names (its hash differs)")
+                elif t["sha"] in self.by_hash:
+                    t["good"] = True
+                else:
+                    bad = texture_refusal(data)
+                    if bad is not None:
+                        t.update(code=bad[0], why="it is " + bad[1])
+                    elif self.texture_bytes + len(data) > LIBRARY_TEXTURES:
+                        t.update(code="limit_textures_total", why=f"the textures kept before it fill the memory textures may take ({LIBRARY_TEXTURES >> 20} MB)")
+                    else:
+                        t["good"] = True
+                        self.texture_bytes += len(data)
+                        self.by_hash[t["sha"]] = len(data)
+        self.by_file[file] = t
+        return t
+
+
+def _read_paint(listed, lod: int, gm: dict, label: str, unit: str, paint: _Paint, so_far: dict, out: dict):
+    """read_paint: one level's list of textures. -> what each material of the level is drawn with (None, or
+    (hash, wrap_s, wrap_t)), None when the list is none. The add-on's log lines go to out["notes"], the same as
+    sentences about the unit to out["warnings"]; so_far: {"files": [...], "said": set(), "used": {hash: size}}."""
+    level = f"level {lod}"
+
+    def skip(code, file, what):
+        if (code, file) in so_far["said"]:
+            return
+        so_far["said"].add((code, file))
+        out["notes"].append(f"{label}: " + (f"{file}: " if file else "") + what)
+        out["warnings"].append(f"{unit}: " + (f"{file}: " if file else "") + what)
+        so_far["codes"].append(code)
+    if not isinstance(listed, list):
+        skip("texture_list", "", level + "'s textures is not a list; its materials keep their plain colours")
+        return None
+    count = len(gm["materials"])
+    drawn = [None] * count
+    named = [False] * count
+    for k, e in enumerate(listed, 1):
+        if k > VARIANT_TEXTURES:
+            skip("limit_variant_textures", "", f"{level}'s list names more textures than a level may ({VARIANT_TEXTURES}); the rest are not read")
+            break
+        entry = f"entry {k} of {level}'s textures"
+        number = _num(e, "material", -1)
+        file = _text(e, "file")
+        digest = _lower(_text(e, "sha256"))
+        wraps = []
+        for key in ("wrap_s", "wrap_t"):
+            w = e.get(key) if isinstance(e, dict) else None
+            wraps.append(0 if w is None and not (isinstance(e, dict) and key in e) else (WRAPS.index(w) if isinstance(w, str) and w in WRAPS else -1))
+        factor = e.get("factor") if isinstance(e, dict) else None
+        factor_given = isinstance(e, dict) and "factor" in e
+        factor_good = not factor_given or (isinstance(factor, list) and len(factor) == 4 and
+                                          all(isinstance(f, (int, float)) and not isinstance(f, bool) and 0 <= f <= 1 for f in factor))
+        if (not (0 <= number < 256 and number == math.floor(number)) or not plain_name(file) or len(digest.encode("utf-8", errors="replace")) != 64
+                or wraps[0] < 0 or wraps[1] < 0 or not factor_good):
+            skip("texture_entry_incomplete", file if plain_name(file) else "",
+                 entry + " is skipped: it needs a material's number, a plain file name and a hash; a wrap mode must be repeat, clamp or mirror, "
+                 "a factor four numbers from 0 to 1")
+            continue
+        mat = int(number)
+        if mat >= count:
+            skip("texture_material", file, f"{entry} is skipped: it names material {mat}, and the level has {count}")
+            continue
+        if named[mat]:
+            skip("texture_material", file, f"{entry} is skipped: material {mat} is given a texture a second time, and the first is kept")
+            continue
+        named[mat] = True
+        if file not in so_far["files"]:
+            if len(so_far["files"]) >= MODEL_TEXTURES:
+                skip("limit_model_textures", "", f"the model names more texture files than a model may ({MODEL_TEXTURES}); the materials of the rest keep their plain colours")
+                continue
+            so_far["files"].append(file)
+        found = paint.texture(file, digest)
+        if not found["good"]:
+            skip(found["code"], file, found["why"] + "; the material keeps its plain colour")
+            continue
+        if found["sha"] != digest:
+            skip("texture_hash_mismatch", file, "it is not the file the manifest names (its hash differs); the material keeps its plain colour")
+            continue
+        so_far["used"][found["sha"]] = found["size"]
+        drawn[mat] = (found["sha"], wraps[0], wraps[1])
+    return drawn
+
+
+def _lower(s: str) -> str:
+    """As the add-on makes a hash lower case: the letters A to Z only."""
+    return "".join(chr(ord(ch) + 32) if "A" <= ch <= "Z" else ch for ch in s)
+
+
+def _paint_bytes(gm: dict, drawn) -> int:
+    """What a level with textures takes beside its vertices and triangles (bake_model): twelve bytes a vertex, and
+    eight for each run of triangles that are drawn alike (glass or not, the texture, how it is laid on)."""
+    if not drawn or not any(drawn):
+        return 0
+    verts = 0
+    runs = set()
+    for p in gm["parts"]:
+        for pr in p["prims"]:
+            verts += len(pr["verts"]) // 8
+            if len(pr["idx"]):
+                runs.add((gm["materials"][pr["material"]]["blend"], drawn[pr["material"]]))
+    return verts * TEX_VERTEX_BYTES + len(runs) * RANGE_BYTES
+
+
 # ---------------------------------------------------------------- nimby3d/manifest.json
+
+def one_line(text: str) -> str:
+    """A note as the add-on's log holds it: one line, whatever a manifest put into the names it is made of. A
+    unit's name may hold a line break, and what followed it would stand in the log as a line of its own - so the
+    add-on writes every character below a blank, and DEL, as a blank (src/health.h, one_line)."""
+    return "".join(" " if c < " " or c == chr(127) else c for c in text)
+
 
 def check_manifest(folder: Path, mod: str) -> dict:
     """Judge <folder>/nimby3d/manifest.json for the mod named `mod` (its Workshop item: the folder's
@@ -336,8 +575,15 @@ def check_manifest(folder: Path, mod: str) -> dict:
 
     {"found": bool, "used": bool, "notes": [add-on log lines], "problems": [str] (why the add-on uses
      nothing of this manifest), "warnings": [str] (entries it passes over while using the others),
-     "models": [{"unit_id", "used", "why", "lods": [{lod, file, triangles, ok, why}], "length_m", "width_m"}]
-     (those the add-on reads: the first 512 of the manifest), "source_workshop_id": str}"""
+     "models": [{"unit_id", "used", "why", "lods": [{lod, file, triangles, ok, why}], "length_m", "width_m",
+     "textures": how many texture files it is drawn with, "texture_issues": [the add-on's issue codes for
+     those it is not]}] (those the add-on reads: the first 512 of the manifest), "source_workshop_id": str}"""
+    out = _check_manifest(folder, mod)
+    out["notes"] = [one_line(note) for note in out["notes"]]
+    return out
+
+
+def _check_manifest(folder: Path, mod: str) -> dict:
     nd = Path(folder) / "nimby3d"
     out = {"found": False, "used": False, "notes": [], "problems": [], "warnings": [], "models": [], "source_workshop_id": None}
     man = nd / "manifest.json"
@@ -386,6 +632,7 @@ def check_manifest(folder: Path, mod: str) -> dict:
         return out
     kept = set()        # the units whose model is kept: one named again keeps the first
     kept_bytes = 0      # what the models kept take on the card (LIBRARY_KEPT)
+    paint = _Paint(nd)  # the pack's texture files, as they are found
     for i, mv in enumerate(models):
         if i >= MAX_MANIFEST_MODELS:
             out["notes"].append(f"{who}: more models than a manifest may name ({MAX_MANIFEST_MODELS}); the rest are not read")
@@ -415,6 +662,7 @@ def check_manifest(folder: Path, mod: str) -> dict:
         lods = {}
         given = set()
         takes = 0
+        so_far = {"files": [], "said": set(), "used": {}, "codes": []}
         for var in (vars_ if good else ()):
             level = _num(var, "lod", -1)
             lod = int(level) if -1.0 < level < 3.0 else -1
@@ -455,8 +703,14 @@ def check_manifest(folder: Path, mod: str) -> dict:
                 entry["why"] = why
                 break
             st = bake_stats(gm)
+            # the textures its materials are painted with, if it names any
+            drawn = None
+            if isinstance(var, dict) and "textures" in var:
+                paint.read_bytes = read_bytes
+                drawn = _read_paint(var["textures"], lod, gm, label, unit, paint, so_far, out)
+                read_bytes = paint.read_bytes
+            takes += st["vertices"] * VERTEX_BYTES + st["triangles"] * 12 + _paint_bytes(gm, drawn)
             del gm, data
-            takes += st["vertices"] * VERTEX_BYTES + st["triangles"] * 12
             if st["reach_x"] > REACH_LENGTHS * length:
                 good, why = False, f"{file}: {TOO_FAR}"
                 entry["why"] = why
@@ -475,9 +729,13 @@ def check_manifest(folder: Path, mod: str) -> dict:
             out["notes"].append(f"{label}: not used ({why})")  # (the add-on's words, empty when no variant)
             continue
         tri = [lods[lv]["triangles"] if lv in lods else 0 for lv in range(3)]
-        out["notes"].append(f"{label}: {count} levels, {tri[0]} / {tri[1] if count > 1 else 0} / {tri[2] if count > 2 else 0} triangles")
+        n = len(so_far["used"])
+        out["notes"].append(f"{label}: {count} levels, {tri[0]} / {tri[1] if count > 1 else 0} / {tri[2] if count > 2 else 0} triangles"
+                            + (f", {n} texture{'' if n == 1 else 's'}" if n else ""))
         kept.add(unit)
         kept_bytes += takes
         rec["used"] = True
+        rec["textures"] = n
+        rec["texture_issues"] = so_far["codes"]
         out["used"] = True
     return out

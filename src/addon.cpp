@@ -45,6 +45,7 @@
 #include "loader.h"
 #include "ground.h"
 #include "tracks.h"
+#include "station_board.h"
 #include "live.h"
 #include "memcam.h"
 #include "clock.h"
@@ -54,6 +55,9 @@
 #include "avatar.h"
 #include "car_identity.h"
 #include "vehicle_models.h"
+#include "health.h"
+#include "stock_reload.h"
+#include "stock_files.h"
 #include "trainmem.h"
 #include "inputgate.h"
 #include "dump.h"
@@ -64,6 +68,12 @@
 #include "ambient_models.h"
 #include "iris/bridge.h"
 #include <mmsystem.h>
+
+// The add-on's version, for the log (health.h, `addon`): build.py passes what the VERSION file holds
+// (-DN3D_VERSION="0.1.1"); a build made without it says so.
+#ifndef N3D_VERSION
+#define N3D_VERSION "dev"
+#endif
 
 extern "C" __declspec(dllexport) const char *NAME = "NIMBY 3D";
 extern "C" __declspec(dllexport) const char *DESCRIPTION = "Tilted terrain view of the map inside the game window, driven by the game's own camera.";
@@ -327,6 +337,7 @@ bool g_props_on = true;        // the game's signal and sign icons are stood up 
 bool g_buildings = true, g_lights = true, g_track_models = true, g_use_game_clock = true, g_train_models = true, g_rail_layer = true;
 bool g_vehicle_models = true; // trains whose mod brings models of their own (vehicle_models.h) are drawn with them
 bool g_mem_trains = true; // every train, from the game's memory (trainmem.h): those off the game's picture are laid on the track
+bool g_reload_mods = true; // the mods' lists and models are read again when their files change (reload_mods=0 in nimby3d.ini: read once, as the game starts)
 bool g_skip_game_map = true;  // in 3D, the game does not draw its map's tiles and roads where the land's own chunks cover them
 bool g_test_game_clock = false; // replay host only: let the clock read off the replayed toolbar set the time
 int g_track_builds = 0, g_track_tris = 0, g_far_builds = 0, g_far_tris = 0, g_locks_kept = 0;
@@ -438,20 +449,47 @@ double g_test_tree_scale = 1.0; // replay host only: enlarge trees to stand in f
 bool g_test_debug_wmask = false; // replay host only (N3D_DEBUG_WMASK=1): the ground shows the world's track mask
 bool g_format_warned = false, g_scale_warned = false;
 
+// A line of the log. It is put together first and written at once, as one line whatever is in it: a
+// unit's name out of a mod's manifest or a compiler's message may hold line breaks, and what followed
+// one would stand in the log as a line of its own - a `health:` line, if a mod's author wished, which
+// the manager would take for the add-on's (health.h, one_line: such bytes are written as blanks).
 void logf(const char *fmt, ...)
 {
 	if (g_log == nullptr)
 		return;
 	SYSTEMTIME st;
 	GetLocalTime(&st);
-	fprintf(g_log, "%02d:%02d:%02d.%03d ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
-	va_list args;
+	char buf[2048];
+	const size_t head = size_t(std::max(0, snprintf(buf, 32, "%02d:%02d:%02d.%03d ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds)));
+	va_list args, again;
 	va_start(args, fmt);
-	vfprintf(g_log, fmt, args);
+	va_copy(again, args);
+	const int wanted = vsnprintf(buf + head, sizeof(buf) - head - 1, fmt, args);
 	va_end(args);
-	fputc('\n', g_log);
+	char *line = buf, *more = nullptr;
+	size_t n = wanted < 0 ? 0 : std::min(size_t(wanted), sizeof(buf) - head - 2);
+	// (longer than that: room for all of it - and if there is none to be had, as much as fits here)
+	if (wanted >= 0 && size_t(wanted) > n && (more = static_cast<char *>(malloc(head + size_t(wanted) + 2))) != nullptr)
+	{
+		memcpy(more, buf, head);
+		n = size_t(std::clamp(vsnprintf(more + head, size_t(wanted) + 1, fmt, again), 0, wanted));
+		line = more;
+	}
+	va_end(again);
+	n3d::one_line(line + head, n);
+	line[head + n] = '\n';
+	fwrite(line, 1, head + n + 1, g_log);
 	fflush(g_log);
+	free(more);
 }
+
+// A line of the log for the manager to read: what state the add-on is in, in a form that stays as it
+// is whatever the log's own words become (health.h has the form, and every line there is).
+void health(const n3d::HealthLine &line)
+{
+	logf("%s", line.str().c_str());
+}
+int g_gfx_own_models = -1; // whether this card can draw vehicles' own models (set with the graphics; -1: not known yet)
 
 bool env_number(const wchar_t *name, double &out)
 {
@@ -829,6 +867,25 @@ void read_pack_names(const std::string &text)
 	}
 }
 
+// reload_mods= (not one of the panel's settings: read here, and kept in the file as it is). On unless
+// the file says 0.
+bool read_reload_mods(const std::string &text)
+{
+	bool on = true;
+	size_t at = 0;
+	while (at < text.size())
+	{
+		size_t end = text.find('\n', at);
+		if (end == std::string::npos)
+			end = text.size();
+		std::string value;
+		if (n3d::ini_key(text.substr(at, end - at), &value) == "reload_mods")
+			on = n3d::trim(value) != "0";
+		at = end + 1;
+	}
+	return on;
+}
+
 // Optional nimby3d.ini next to the add-on: "key=value" lines (settings.h has them all).
 void load_settings(const wchar_t *path)
 {
@@ -837,6 +894,7 @@ void load_settings(const wchar_t *path)
 	n3d::Settings s; // the defaults
 	const std::string text = read_file_text(path);
 	read_pack_names(n3d::ini_text(text)); // (UTF-16 or with a BOM, as the settings themselves are read)
+	g_reload_mods = read_reload_mods(n3d::ini_text(text));
 	n3d::ini_read(text, s);
 	// the pack is the one named, wherever it now is in the list
 	if (s.get("shaderpack") != 0 && !g_pack_file.empty())
@@ -845,6 +903,8 @@ void load_settings(const wchar_t *path)
 	logf("settings: sensitivity %.2f, invert_yaw %d, invert_pitch %d, default_pitch %.0f, clouds %d, water %.0f, shadows %.2f, cloud_shadows %.2f, trees %d, grass %.0f, buildings %d, lights %d, tracks %d, trains %d, game_clock %d, remap_input %d, mouse_3d %d, rail_layer %d, live_tracks %d, memory_camera %d",
 		g_sens, g_sign_yaw < 0, g_sign_pitch < 0, g_saved_pitch, g_cloud_quality, g_water, g_shadows, g_cloud_shadows, int(g_trees), g_grass, int(g_buildings), int(g_lights), int(g_track_models), int(g_train_models), int(g_use_game_clock), int(g_remap_input),
 		int(g_mouse_3d), int(g_rail_layer), int(g_live_tracks), int(g_memory_camera));
+	if (!g_reload_mods)
+		logf("settings: reload_mods 0: the mods' lists and models are read once, not again when their files change");
 }
 
 // Writes the settings as they are now into nimby3d.ini, keeping what else the file holds.
@@ -924,6 +984,7 @@ void ensure_started()
 	swprintf(path, MAX_PATH, L"%ls\\nimby3d_probe.log", g_dir);
 	g_log = _wfopen(path, L"w");
 	logf("nimby3d started");
+	health(n3d::HealthLine("addon").text("version", N3D_VERSION));
 	swprintf(path, MAX_PATH, L"%ls\\nimby3d_data.bin", g_dir);
 	g_data_written = written(path);
 	if (FILE *f = _wfopen(path, L"rb"))
@@ -1794,12 +1855,31 @@ struct Gfx
 	bool amb_tried = false, amb_ready = false;
 	ID3D11BlendState *bs_glass = nullptr;
 	ID3D11Buffer *vb_model_inst = nullptr;
-	struct ModelBuffers { ID3D11Buffer *vb = nullptr, *ib = nullptr; uint32_t opaque = 0, count = 0; };
+	// (tb: for a level with pictures, where each vertex is on its material's picture; bytes: what they take on the card)
+	struct ModelBuffers { ID3D11Buffer *vb = nullptr, *ib = nullptr, *tb = nullptr; uint32_t opaque = 0, count = 0, bytes = 0; };
 	std::vector<ModelBuffers> model_bufs; // model * 3 + level of detail
 	bool model_bufs_made = false;         // the table is laid out; each model is sent when first wanted (send_model)
 	std::vector<uint8_t> model_sent;      // per model: sent, or tried and not to be tried again
 	uint64_t model_card_bytes = 0;        // what the models sent take on the card
 	int models_on_card = 0, models_said = 0; // ... how many they are, and how many the log was told of
+	// The textures the models are painted with (model_textures.h): what draws a material with one, a
+	// sampler for each way of laying a texture on (texture_wrap: across * 3 + down), the textures on the
+	// card - each once, whichever models it is on (stock_reload.h, TextureCard) - and for each model
+	// which of its textures it holds there (ModelTextures, below).
+	ID3D11VertexShader *vs_model_tex = nullptr;
+	ID3D11PixelShader *ps_car_tex = nullptr, *ps_model_glass_tex = nullptr;
+	ID3D11InputLayout *il_model_tex = nullptr;
+	ID3D11SamplerState *sampler_model[9] = {};
+	n3d::TextureCard<ID3D11ShaderResourceView *> textures;
+	struct ModelTextures
+	{
+		uint8_t state = 0;                           // 0 not on the card yet (asked for, or not even that), 1 there, 2 plain: the card has no room for them, or would not take one
+		bool late = false;                           // (state 0) it has waited long for them: drawn in its plain colours until they are there
+		n3d::TextureWait wait;                       // ... since when it waits
+		std::vector<std::string> took;               // the textures it holds on the card, by their hashes
+		std::vector<ID3D11ShaderResourceView *> srv; // ... each of the model's textures there (VehicleModel::textures), the card's own (not counted here)
+	};
+	std::vector<ModelTextures> model_textures; // per model
 	// shadows: what the sun sees, at three sizes
 	ID3D11Texture2D *shadow_tex[kShadowMaps] = {};
 	ID3D11DepthStencilView *shadow_dsv[kShadowMaps] = {};
@@ -1927,6 +2007,8 @@ double g_field_x = 0, g_field_y = 0, g_field_ext = 1; // its middle on the map, 
 
 void release_gpu_tiles();
 std::vector<int32_t> g_name_have; // the stations whose names are in the picture of names, place by place
+std::vector<uint8_t> g_board_pack;
+uint64_t g_board_revision = 0;
 
 void forget_memory()
 {
@@ -1999,12 +2081,18 @@ void release_gfx()
 			g.amb_count[m][l] = 0;
 		}
 	g.amb_tried = g.amb_ready = false;
-	for (auto &mb : g.model_bufs) { safe_release(mb.vb); safe_release(mb.ib); }
+	for (auto &mb : g.model_bufs) { safe_release(mb.vb); safe_release(mb.ib); safe_release(mb.tb); }
 	g.model_bufs.clear();
 	g.model_bufs_made = false;
 	g.model_sent.clear();
 	g.model_card_bytes = 0;
 	g.models_on_card = g.models_said = 0;
+	// (the models' textures go with the device too; what was unpacked and not yet sent is still good)
+	safe_release(g.vs_model_tex); safe_release(g.ps_car_tex); safe_release(g.ps_model_glass_tex); safe_release(g.il_model_tex);
+	for (ID3D11SamplerState *&s : g.sampler_model)
+		safe_release(s);
+	g.textures.clear([](ID3D11ShaderResourceView *v) { if (v != nullptr) v->Release(); });
+	g.model_textures.clear();
 	g_model_draws.clear(); // (they name the buffers just let go)
 	g_model_inst.clear();
 	for (int i = 0; i < kShadowMaps; ++i)
@@ -2017,6 +2105,7 @@ void release_gfx()
 	safe_release(g.icon_srv); safe_release(g.icon_rtv); safe_release(g.icon_tex); safe_release(g.icon_ms);
 	safe_release(g.label_srv); safe_release(g.label_rtv); safe_release(g.label_tex); safe_release(g.label_ms);
 	safe_release(g.name_srv); safe_release(g.name_tex);
+	g_board_pack.clear();
 	safe_release(g.gnd_tex_srv); safe_release(g.gnd_tex); safe_release(g.gnd_hgt_srv); safe_release(g.gnd_hgt); safe_release(g.gnd_page_srv); safe_release(g.gnd_page);
 	safe_release(g.gnd_vb); safe_release(g.gnd_ib); safe_release(g.gnd_inst); safe_release(g.vs_ground); safe_release(g.ps_ground); safe_release(g.il_ground);
 	safe_release(g.wmask_srv); safe_release(g.wmask_rtv); safe_release(g.wmask_tex); safe_release(g.wmask_dsv); safe_release(g.wmask_depth);
@@ -2847,10 +2936,46 @@ bool create_scene(ID3D11Device *dev)
 			SUCCEEDED(dev->CreateInputLayout(model_layout, UINT(sizeof(model_layout) / sizeof(model_layout[0])), vm->GetBufferPointer(), vm->GetBufferSize(), &g.il_model)) && make_ps(dev, "ps_model_glass", &g.ps_model_glass) &&
 			SUCCEEDED(dev->CreateBlendState(&gb, &g.bs_glass)) && SUCCEEDED(dev->CreateBuffer(&ivb, nullptr, &g.vb_model_inst));
 		safe_release(vm);
+		g_gfx_own_models = mok ? 1 : 0;
 		if (!mok)
 		{
 			safe_release(g.vs_model); safe_release(g.ps_model_glass); safe_release(g.il_model); safe_release(g.bs_glass); safe_release(g.vb_model_inst);
 			logf("gfx: vehicles' own models cannot be drawn on this card: every car is the generic model");
+		}
+		// The same for the materials that have textures (model_textures.h): the vertices' places on the
+		// texture come in a third buffer, the texture in t35 with a sampler for the way it is laid on in s6.
+		// Without any of this the models are drawn all the same, in their plain colours.
+		if (mok)
+		{
+			ID3DBlob *vt = compile(n3d::kSceneShader, sizeof(n3d::kSceneShader) - 1, "vs_model_tex", "vs_4_0");
+			const size_t plain = sizeof(model_layout) / sizeof(model_layout[0]);
+			D3D11_INPUT_ELEMENT_DESC tex_layout[plain + 2];
+			memcpy(tex_layout, model_layout, sizeof(model_layout));
+			tex_layout[plain] = { "TEXCOORD", 6, DXGI_FORMAT_R32G32_FLOAT, 2, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 };
+			tex_layout[plain + 1] = { "COLOR", 2, DXGI_FORMAT_R8G8B8A8_UNORM, 2, 8, D3D11_INPUT_PER_VERTEX_DATA, 0 };
+			bool tok = vt != nullptr && SUCCEEDED(dev->CreateVertexShader(vt->GetBufferPointer(), vt->GetBufferSize(), nullptr, &g.vs_model_tex)) &&
+				SUCCEEDED(dev->CreateInputLayout(tex_layout, UINT(plain + 2), vt->GetBufferPointer(), vt->GetBufferSize(), &g.il_model_tex)) &&
+				make_ps(dev, "ps_car_tex", &g.ps_car_tex) && make_ps(dev, "ps_model_glass_tex", &g.ps_model_glass_tex);
+			safe_release(vt);
+			const D3D11_TEXTURE_ADDRESS_MODE ways[n3d::texture_wrap::kinds] = { D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_MIRROR };
+			for (int k = 0; k < 9 && tok; ++k)
+			{
+				D3D11_SAMPLER_DESC sd = {};
+				sd.Filter = D3D11_FILTER_ANISOTROPIC;
+				sd.MaxAnisotropy = 8;
+				sd.AddressU = ways[k / 3];
+				sd.AddressV = ways[k % 3];
+				sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+				sd.MaxLOD = D3D11_FLOAT32_MAX;
+				tok = SUCCEEDED(dev->CreateSamplerState(&sd, &g.sampler_model[k]));
+			}
+			if (!tok)
+			{
+				safe_release(g.vs_model_tex); safe_release(g.ps_car_tex); safe_release(g.ps_model_glass_tex); safe_release(g.il_model_tex);
+				for (ID3D11SamplerState *&s : g.sampler_model)
+					safe_release(s);
+				logf("gfx: the textures of vehicles' own models cannot be drawn on this card: the models are drawn in their plain colours");
+			}
 		}
 	}
 
@@ -3527,11 +3652,12 @@ void release_label_layer()
 
 // ---------------------------------------------------------------- pipeline state save/restore
 
-constexpr UINT kSrvSlots = 33, kSamplerSlots = 6; // (t27: a shader pack's capture, the lamps' light; t28 the branch atlas; t29-t32 the textures, s5 theirs)
-// What the add-on binds at all, and so what is put back for the game afterwards: textures up to t34 (t33 the
-// figure's picture, t34 the platform lamps' light), constant buffers up to b4 (b2 a shader pack's capture, b3-b4
-// the figure), in the vertex, pixel and geometry stages, and the stream-output targets
-constexpr UINT kBackupSrv = 35, kBackupCb = 5, kBackupSo = 4;
+constexpr UINT kSrvSlots = 33, kSamplerSlots = 7; // (t27: a shader pack's capture, the lamps' light; t28 the branch atlas; t29-t32 the textures, s5 theirs; s6 that of a vehicle's own model's texture: set by its draws)
+// What the add-on binds at all, and so what is put back for the game afterwards: textures up to t35 (t33 the
+// figure's picture, t34 the platform lamps' light, t35 the texture a vehicle's own model is painted with),
+// constant buffers up to b4 (b2 a shader pack's capture, b3-b4 the figure), in the vertex, pixel and geometry
+// stages, the stream-output targets, and three vertex buffers (the third: where a model's vertices are on its textures)
+constexpr UINT kBackupSrv = 36, kBackupCb = 5, kBackupSo = 4, kBackupVb = 3;
 
 struct StateBackup
 {
@@ -3550,8 +3676,8 @@ struct StateBackup
 	UINT ps_ci = 256, vs_ci = 256, gs_ci = 256;
 	ID3D11ClassInstance *ps_inst[256], *vs_inst[256], *gs_inst[256];
 	D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
-	ID3D11Buffer *ib = nullptr, *vb[2] = {};
-	UINT ib_offset = 0, vb_stride[2] = {}, vb_offset[2] = {};
+	ID3D11Buffer *ib = nullptr, *vb[kBackupVb] = {};
+	UINT ib_offset = 0, vb_stride[kBackupVb] = {}, vb_offset[kBackupVb] = {};
 	DXGI_FORMAT ib_format = DXGI_FORMAT_UNKNOWN;
 	ID3D11InputLayout *il = nullptr;
 	ID3D11RenderTargetView *rtvs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
@@ -3578,7 +3704,7 @@ struct StateBackup
 		ctx->GSGetShader(&gs, gs_inst, &gs_ci);
 		ctx->IAGetPrimitiveTopology(&topology);
 		ctx->IAGetIndexBuffer(&ib, &ib_format, &ib_offset);
-		ctx->IAGetVertexBuffers(0, 2, vb, vb_stride, vb_offset);
+		ctx->IAGetVertexBuffers(0, kBackupVb, vb, vb_stride, vb_offset);
 		ctx->IAGetInputLayout(&il);
 		ctx->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs, &dsv);
 		ctx->PSGetShaderResources(0, kBackupSrv, ps_srv);
@@ -3611,7 +3737,9 @@ struct StateBackup
 		for (UINT i = 0; i < gs_ci; ++i) safe_release(gs_inst[i]);
 		ctx->IASetPrimitiveTopology(topology);
 		ctx->IASetIndexBuffer(ib, ib_format, ib_offset); safe_release(ib);
-		ctx->IASetVertexBuffers(0, 2, vb, vb_stride, vb_offset); safe_release(vb[0]); safe_release(vb[1]);
+		ctx->IASetVertexBuffers(0, kBackupVb, vb, vb_stride, vb_offset);
+		for (ID3D11Buffer *&b : vb)
+			safe_release(b);
 		ctx->IASetInputLayout(il); safe_release(il);
 		ctx->PSSetShaderResources(0, kBackupSrv, ps_srv);
 		for (ID3D11ShaderResourceView *&v : ps_srv) safe_release(v);
@@ -5934,7 +6062,7 @@ struct RegionDone
 	n3d::TrackGraph graph;
 	n3d::TrackMesh mesh;
 	WalkIndex walk;                       // what the player's figure can stand on in it
-	std::vector<uint8_t> names;           // the picture of names for this mesh, if it is not the one in hand: every size of it, largest first
+	n3d::board::Atlas names;
 	uint64_t live_set = 0, dem_gen = 0, frame = 0;
 	uint64_t station_revision = 0;
 	double exag = 0, ms = 0;
@@ -5973,108 +6101,26 @@ double g_far_exag = 0, g_far_ms = 0;
 uint64_t g_region_gen = 0;                 // counts the graphs taken: what was worked out on one is not good for the next
 int g_name_pictures = 0;
 
-// The picture of station names: four across and sixteen down, each name white on black in
-// its own cell, followed by every smaller size of the whole picture (for boards seen from far
-// off). Drawn with the system's text drawing, off the render thread.
-constexpr int kNameCols = 4, kNameRows = 16, kNameW = 512, kNameH = 128, kNameSide = 2048;
-static_assert(size_t(kNameCols * kNameRows) == n3d::kNameSlots && kNameCols * kNameW == kNameSide && kNameRows * kNameH == kNameSide, "the picture of names");
-void render_names(const std::vector<int32_t> &stations, std::vector<uint8_t> &out)
-{
-	out.assign(size_t(kNameSide) * kNameSide, 0);
-	BITMAPINFO bi = {};
-	bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-	bi.bmiHeader.biWidth = kNameW; bi.bmiHeader.biHeight = -kNameH; // rows from the top
-	bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
-	const HDC dc = CreateCompatibleDC(nullptr);
-	void *bits = nullptr;
-	const HBITMAP bmp = dc != nullptr ? CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
-	if (bmp != nullptr && bits != nullptr)
-	{
-		const HGDIOBJ old_bmp = SelectObject(dc, bmp);
-		SetBkMode(dc, TRANSPARENT);
-		SetTextColor(dc, RGB(255, 255, 255));
-		for (size_t k = 0; k < stations.size() && k < n3d::kNameSlots; ++k)
-		{
-			const int32_t id = stations[k];
-			if (id < 0 || size_t(id) >= g_tracks.stations.size() || g_tracks.stations[size_t(id)].name.empty())
-				continue;
-			const std::string &utf8 = g_tracks.stations[size_t(id)].name;
-			wchar_t text[160];
-			const int n = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), int(utf8.size()), text, 159);
-			if (n <= 0)
-				continue;
-			text[n] = 0;
-			memset(bits, 0, size_t(kNameW) * kNameH * 4);
-			// as large as the board has room for
-			HFONT font = nullptr;
-			for (int h = 92; h >= 28; h -= 8)
-			{
-				if (font != nullptr)
-					DeleteObject(font);
-				font = CreateFontW(-h, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
-				if (font == nullptr)
-					break;
-				const HGDIOBJ was = SelectObject(dc, font);
-				SIZE sz = {};
-				GetTextExtentPoint32W(dc, text, n, &sz);
-				SelectObject(dc, was);
-				if (sz.cx <= kNameW - 48)
-					break;
-			}
-			if (font == nullptr)
-				continue;
-			const HGDIOBJ old_font = SelectObject(dc, font);
-			RECT rc = { 20, 0, kNameW - 20, kNameH };
-			DrawTextW(dc, text, n, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-			GdiFlush();
-			SelectObject(dc, old_font);
-			DeleteObject(font);
-			const int col = int(k % kNameCols), row = int(k / kNameCols);
-			const uint8_t *src = static_cast<const uint8_t *>(bits);
-			for (int y = 0; y < kNameH; ++y)
-			{
-				uint8_t *dst = &out[size_t(row * kNameH + y) * kNameSide + size_t(col * kNameW)];
-				for (int x = 0; x < kNameW; ++x)
-					dst[x] = src[(size_t(y) * kNameW + size_t(x)) * 4 + 1];
-			}
-		}
-		SelectObject(dc, old_bmp);
-	}
-	if (bmp != nullptr)
-		DeleteObject(bmp);
-	if (dc != nullptr)
-		DeleteDC(dc);
-	size_t from = 0;
-	for (int side = kNameSide; side > 1; side /= 2)
-	{
-		const int half = side / 2;
-		const size_t to = out.size();
-		out.resize(to + size_t(half) * half);
-		for (int y = 0; y < half; ++y)
-			for (int x = 0; x < half; ++x)
-			{
-				const uint8_t *p = &out[from + size_t(y * 2) * side + size_t(x * 2)];
-				out[to + size_t(y) * half + size_t(x)] = uint8_t((int(p[0]) + int(p[1]) + int(p[side]) + int(p[side + 1]) + 2) / 4);
-			}
-		from = to;
-	}
-}
 // The picture goes to the graphics card (the render thread, when the mesh it belongs to is taken).
-void take_names(ID3D11Device *dev, const std::vector<uint8_t> &pixels, const std::vector<int32_t> &stations)
+void take_names(ID3D11Device *dev, n3d::board::Atlas &atlas, const std::vector<int32_t> &stations)
 {
 	safe_release(g.name_srv); safe_release(g.name_tex);
 	g_name_have.clear();
+	g_board_pack = std::move(atlas.pack);
+	++g_board_revision;
+	const auto &pixels = atlas.pixels;
 	D3D11_TEXTURE2D_DESC td = {};
-	td.Width = td.Height = kNameSide; td.ArraySize = 1; td.Format = DXGI_FORMAT_R8_UNORM; td.SampleDesc.Count = 1;
+	td.Width = n3d::board::stride; td.Height = n3d::board::height * atlas.rows;
+	td.ArraySize = 1; td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
 	td.Usage = D3D11_USAGE_IMMUTABLE; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 	D3D11_SUBRESOURCE_DATA init[16] = {};
 	size_t at = 0;
 	UINT levels = 0;
-	for (int side = kNameSide; side >= 1 && at + size_t(side) * side <= pixels.size() && levels < 16; side /= 2)
+	for (UINT w = td.Width, h = td.Height; h && at + size_t(w) * h * 4 <= pixels.size() && levels < 16; w /= 2, h /= 2)
 	{
 		init[levels].pSysMem = pixels.data() + at;
-		init[levels].SysMemPitch = UINT(side);
-		at += size_t(side) * side;
+		init[levels].SysMemPitch = w * 4;
+		at += size_t(w) * h * 4;
 		++levels;
 	}
 	td.MipLevels = levels;
@@ -6225,7 +6271,7 @@ void run_region_job(const RegionJob &j, RegionDone &d)
 	d.graph.build_mesh(o, d.mesh);
 	build_walk_index(d.mesh, j.o.unit, j.lat_scale, d.walk);
 	if (!d.mesh.name_stations.empty() && d.mesh.name_stations != j.names_have)
-		render_names(d.mesh.name_stations, d.names);
+		n3d::board::render(g_tracks, d.mesh.name_stations, d.names);
 	d.mesh.built_scale = j.scale;
 	d.live_set = j.live_set; d.dem_gen = j.dem_gen; d.exag = j.exag; d.have_live = j.have_live; d.frame = j.frame;
 	d.station_revision = j.station_revision;
@@ -6416,7 +6462,7 @@ TrackScale update_tracks(ID3D11Device *dev, const n3d::Camera &cam, const n3d::V
 				g_walk = std::move(done->walk);
 				// the mesh itself is on the graphics card now: keep what says where it is and how it was built
 				m.verts.clear(); m.verts.shrink_to_fit(); m.idx.clear(); m.idx.shrink_to_fit(); m.mask.clear(); m.mask_idx.clear();
-				if (!done->names.empty())
+				if (m.name_stations != g_name_have || !done->names.pixels.empty())
 					take_names(dev, done->names, m.name_stations);
 				g_track_mesh = std::move(m);
 				g_track_mesh.valid = true;
@@ -6800,17 +6846,21 @@ constexpr uint16_t kLaidTrain = 50000; // the trains laid from their records, no
 int g_units_kept = 0;      // cars last frame told their unit only by the frame before
 int g_trains_joined = 0;   // trains last frame drawn in two draws (on two levels), joined
 
-// ---- what kind of vehicle each car is (rollingstock.h): the game's list of trains and the
-// Workshop's, read once
+// ---- what kind of vehicle each car is (rollingstock.h): the game's list of trains and the mods',
+// read when trains are first to be drawn, and again whenever they change (stock_reload.h)
 n3d::RollingStock g_stock;
 bool g_stock_read = false;  // the lists are read (stock_ready): g_stock is what they hold
 bool g_models_read = false; // ... and the packs too: g_vmodels and g_unit_model are what they hold
 int g_stock_files = 0, g_cars_known = 0, g_cars_modelled = 0;
-// the models the mods bring (each Workshop item's nimby3d/manifest.json), and which unit has which
-n3d::VehicleLibrary g_vmodels;
+// the models the mods bring (each mod's nimby3d/manifest.json), and which unit has which. A model is
+// shared with the reader, which keeps what it read of every pack: read again from the same files it is
+// the same model, and what the card holds of it stays there (stock_swap).
+std::vector<n3d::ModelPtr> g_vmodels;
 std::string g_vmodels_summary = "none found";
 std::vector<int32_t> g_unit_model;                  // per unit of g_stock: its model, -1 none
 int32_t g_test_model = -1;                          // N3D_TEST_MODEL: the model every car is drawn with
+std::vector<int32_t> g_test_tour;                   // ... several named: every car is drawn with each in turn, and the last stays
+uint64_t g_test_tour_pictures = 0;                  // ... the pictures drawn with them so far
 std::string g_units_seen;                           // the last frame's cars: which units, for the log
 std::unordered_map<uint32_t, int32_t> g_car_pictures; // a sprite's picture (array << 16 | layer) -> the unit it was found to be
 std::unordered_map<uint32_t, int32_t> g_car_picture_guesses; // contextual guesses, never training evidence
@@ -6827,26 +6877,87 @@ std::vector<n3d::CarPlacement> g_car_placed;        // this frame's cars drawn w
 // middle of a picture, they stopped the game for as long as they took: a second for nine packs
 // (measured), more with every pack installed, whether or not its trains are in the save. What the
 // reader makes is its own (g_stock_made) until it says so through g_stock_stage; the render thread
-// then takes it (stock_ready), and nothing else is shared between the two. The lists come first and
+// then takes it (stock_take), and nothing else is shared between the two. The lists come first and
 // are handed over at once: from then on the trains are drawn, each as the kind of vehicle it is. The
 // packs follow when they are read, however long that takes: the cars with models of their own get
 // them then, and nothing a pack holds can keep the lists from being read.
+//
+// The reader then stays and watches (stock_watch; reload_mods=0 in nimby3d.ini: it does not): every
+// two seconds it looks at the mods' files from outside - names, sizes, the times they were written;
+// nothing is opened (stock_files.h) -, and once they have changed and then stayed as they are for a
+// second it reads again: the lists, and of the packs those whose files changed (stock_reload.h). What
+// it made is taken between two pictures (on_present; stock_swap), and it reads again only when that
+// is done: there is never more than one read waiting, and never two within two seconds. A read that
+// could not open a file - held by another program for that moment, perhaps - is made again without
+// a change, three times at most, some seconds apart: nothing else would tell that the file now can.
+//
+// Something that was not used, for the health lines (health.h, `issue`). Those of the packs are raised
+// in vehicle_models.h (VehicleIssue has their codes); the codes raised here:
+//   kind list: list_unreadable (a mod.txt that is there cannot be read), list_too_large (over 4 MB),
+//     list_read_failed (the memory ran out over it: left out whole), local_mod_name_taken (a local
+//     folder with the name of a Workshop item: not read), lists_failed (the lists as a whole could not
+//     be worked out)
+//   kind limit: units_left_out, trains_left_out, compositions_left_out (what rollingstock.h's limits
+//     left out of a list; n: how many), limit_frame_triangles (cars keep the generic model, the models
+//     in view having more triangles than a picture may draw; n: how many cars)
+//   kind manifest: packs_read_failed (the packs as a whole could not be read: no models)
+//   kind gpu: card_full (a model not sent: the models on the card take all they may), upload_failed
+//     (the card did not take a level of detail); and of a model's textures, the model then drawn in its
+//     plain colours: texture_card_full (the textures on the card take all they may), texture_upload_failed
+//     (the card did not take a texture, or it could not be made ready for it), textures_unsupported (the
+//     card cannot draw textures on models at all); and textures_late (a model in view has waited
+//     kTextureLateMs for its textures: plain colours until they are there)
+//   kind other: mods_skipped (mod folders that could not be gone through; n), borrow_line_bad and
+//     borrow_not_found (nimby3d_vehicles.txt: a line not understood; a unit or a model it names is
+//     not there), reload_failed (the mods could not be read again: what was read before stays)
+struct StockIssue
+{
+	const char *kind = "other", *code = "";
+	bool of_mod = false; // it is about a mod (`mod`; empty: the game's own)
+	std::string mod, unit, file, detail;
+	long long n = -1;    // how many things it is about, where that is a number (-1: it is not)
+};
 struct StockMade
 {
+	int gen = 0; // which read this is, from 1 (0: nothing is made)
 	// from stage 2 on
 	n3d::RollingStock stock;
 	int files = 0;
 	std::vector<std::string> said_lists; // for the log (the render thread writes them: lines of two threads at once run into each other)
-	// from stage 3 on
-	n3d::VehicleLibrary models;
+	// from stage 3 on (of a later read: everything at once, stage 5)
+	std::vector<n3d::ModelPtr> models;
 	std::vector<int32_t> unit_model; // per unit of the stock: its model, -1 none
 	std::string summary = "none found";
 	int32_t test_model = -1;
+	std::vector<int32_t> test_tour; // (N3D_TEST_MODEL names several: each of them, -1 for one not found; test_model is the last)
 	std::vector<std::string> said_packs;
+	std::vector<StockIssue> issues; // what was not used, piece by piece (health.h, `issue`)
+	size_t issues_left_out = 0;
+	// the numbers of the health line (health.h, `stock`, says what each counts)
+	int mods = 0, manifests = 0, refused = 0, with_model = 0;
+	size_t units = 0, compositions = 0;
+	double ms = 0;       // how long the read took
+	bool failed = false; // it could not be done: of a later read, what is in use stays; of the first, there are no lists
+	// of a later read
+	bool stock_same = false;       // the lists came out as they were: `stock` is not made, every unit keeps its number
+	std::vector<int32_t> units_now; // else: per unit of the lists as they were, its number now (-1: gone)
+	n3d::SeenDiff changed;         // what of the files had changed
+	int packs_read = 0, packs_as_were = 0;
+	// (for the reader alone) a list, a manifest or a file a manifest names could not be opened: it may
+	// be there a moment later with nothing looking any different, so the reader tries again soon
+	// (stock_reload.h, ReloadTimer)
+	bool not_opened = false;
 };
 StockMade g_stock_made;
-std::atomic<int> g_stock_stage{ 0 }; // 0 not begun; 1 the reader is at the lists; 2 the lists are made, it is at the packs; 3 all is made
-HANDLE g_stock_thread = nullptr;
+// 0 not begun; 1 the reader is at the lists; 2 the lists are made, it is at the packs; 3 all is made;
+// 4 all is taken, and the reader watches the files; 5 it has read again, and what it made waits
+std::atomic<int> g_stock_stage{ 0 };
+std::atomic<int> g_stock_begun{ 0 }; // the last read the reader began (StockMade::gen)
+bool g_stock_watched = false;        // the reader stays and watches (render thread)
+int g_stock_gen = 0;                 // the read whose lists and models are in use (render thread)
+int g_stock_reading_said = 0;        // the last read the health lines said was begun
+std::string g_stock_health;          // the last `stock` health line of a read in use, to be said again when the trains are switched back on
+bool g_stock_off_said = false;       // the health lines say the trains are off
 
 static std::string said(const char *fmt, ...)
 {
@@ -6858,28 +6969,49 @@ static std::string said(const char *fmt, ...)
 	return line;
 }
 
-// The reader's work (its thread's, or - should no thread be had - the render thread's own, as it used
-// to be). `stock` and the rest are the reader's own; the stage is set as each part is made.
-void read_rolling_stock()
+// What stays with the reader from one read to the next.
+struct StockReader
+{
+	std::wstring game, local_dir, borrow_list; // the game's folder, the player's own mods', nimby3d_vehicles.txt
+	n3d::RollingStock stock;  // the lists as they were last handed over
+	uint64_t stock_print = 0; // ... as one number (RollingStock::fingerprint)
+	n3d::PackCache packs;     // each pack as it was last read
+	n3d::StockSeen seen;      // what the files looked like before the last read
+	int gen = 0;
+};
+StockReader g_stock_reader;
+
+// One read (the reader's thread's, or - should no thread be had - the render thread's own, as it used
+// to be): the lists of the mods `places` names, and their packs, into g_stock_made. `seen`: what their
+// files looked like just before. `first`: the stage is set to 2 once the lists are made, and the render
+// thread takes them while the packs are read. Throws if it cannot be done (the memory ran out).
+void read_rolling_stock(StockReader &rd, const n3d::ModPlaces &places, const n3d::StockSeen &seen, bool first)
 {
 	StockMade &made = g_stock_made;
+	LARGE_INTEGER t0, t1;
+	QueryPerformanceCounter(&t0);
 	n3d::RollingStock stock;
-	// (N3D_GAME_DIR: where the game is, for the replay host, which runs elsewhere)
-	wchar_t game[MAX_PATH];
-	const DWORD got = GetEnvironmentVariableW(L"N3D_GAME_DIR", game, MAX_PATH);
-	if (got == 0 || got >= MAX_PATH)
-	{
-		wcsncpy(game, g_dir, MAX_PATH - 1);
-		game[MAX_PATH - 1] = 0;
-	}
-	// A folder's name as UTF-8, empty if it cannot be had. (Into MAX_PATH bytes, unchecked, a name of
-	// 87 Chinese characters - three bytes each - did not fit: nothing ended it, and what was read as the
-	// mod's name ran on past the buffer.)
-	const auto utf8_name = [](const wchar_t *name) {
-		char buf[MAX_PATH * 4];
-		const int n = WideCharToMultiByte(CP_UTF8, 0, name, -1, buf, int(sizeof(buf)), nullptr, nullptr);
-		return n > 1 ? std::string(buf, size_t(n) - 1) : std::string();
+	const auto issue = [&](const char *kind, const char *code, const std::string *mod, const std::string &unit, const std::string &file, const std::string &detail, long long n = -1) {
+		try
+		{
+			StockIssue i;
+			i.kind = kind;
+			i.code = code;
+			i.of_mod = mod != nullptr;
+			if (mod != nullptr)
+				i.mod = *mod;
+			i.unit = unit;
+			i.file = file;
+			i.detail = detail;
+			i.n = n;
+			made.issues.push_back(std::move(i));
+		}
+		catch (...)
+		{
+			++made.issues_left_out;
+		}
 	};
+	const std::string none;
 	const auto read_bytes = [](const wchar_t *path, std::vector<uint8_t> &out, size_t most) {
 		out.clear();
 		FILE *f = _wfopen(path, L"rb");
@@ -6898,139 +7030,92 @@ void read_rolling_stock()
 	};
 	// One list into the stock. One that cannot be read through (the memory ran out part way) is left out
 	// whole - what it had added is taken back - with a line in the log, and the others are read.
-	const auto read_one = [&](const wchar_t *path, const std::string &mod) {
+	const auto read_one = [&](const n3d::ModPlace &p) {
 		const n3d::RollingStock::Mark before = stock.mark();
+		const n3d::RollingStock::LeftOut out = stock.left_out;
 		try
 		{
 			std::vector<uint8_t> text;
-			if (!read_bytes(path, text, size_t(4) << 20))
+			if (!read_bytes(p.list.c_str(), text, size_t(4) << 20))
+			{
+				if (text.empty())
+				{
+					issue("list", "list_unreadable", &p.mod, none, "mod.txt", "mod.txt cannot be read; its units are not known");
+					made.not_opened = true;
+				}
+				else
+					issue("list", "list_too_large", &p.mod, none, "mod.txt", "mod.txt is larger than a list is (4 MB); not read");
 				return;
-			stock.add_text(reinterpret_cast<const char *>(text.data()), text.size(), mod);
+			}
+			stock.add_text(reinterpret_cast<const char *>(text.data()), text.size(), p.mod);
 			++made.files;
+			// what the limits left out of this list (rollingstock.h, kStockUnits and those beside it)
+			if (stock.left_out.units > out.units)
+				issue("limit", "units_left_out", &p.mod, none, "mod.txt", "units past what a list, or all the lists together, may hold are left out", (long long)(stock.left_out.units - out.units));
+			if (stock.left_out.trains > out.trains)
+				issue("limit", "trains_left_out", &p.mod, none, "mod.txt", "trains past what the lists together may hold are left out", (long long)(stock.left_out.trains - out.trains));
+			if (stock.left_out.compositions > out.compositions)
+				issue("limit", "compositions_left_out", &p.mod, none, "mod.txt", "compositions too long, or past what the lists together may hold, are left out", (long long)(stock.left_out.compositions - out.compositions));
 		}
 		catch (...)
 		{
 			stock.rewind(before);
 			try
 			{
-				made.said_lists.push_back(said("trains: the list of %s could not be read through (out of memory?): left out, the others are read", mod.empty() ? "the game" : mod.c_str()));
+				made.said_lists.push_back(said("trains: the list of %s could not be read through (out of memory?): left out, the others are read", p.mod.empty() ? "the game" : p.mod.c_str()));
 			}
 			catch (...)
 			{
 			}
+			issue("list", "list_read_failed", &p.mod, none, "mod.txt", "the list could not be read through (out of memory?): left out, the others are read");
 		}
 	};
 	// the mods that bring models (a nimby3d folder with a manifest.json in it): read after the lists
-	struct Pack
-	{
-		std::string mod;
-		std::wstring folder;
-	};
-	std::vector<Pack> packs;
-	const auto note_pack = [&](const std::string &mod, const std::wstring &folder) {
-		if (GetFileAttributesW((folder + L"manifest.json").c_str()) == INVALID_FILE_ATTRIBUTES)
-			return false;
-		packs.push_back({ mod, folder });
-		return true;
-	};
-	// A mod is known by its folder's name; one name, one mod. (A local folder with the name of a Workshop
-	// item - a copy of it, to be worked on - was read as that item a second time: every unit twice, none of
-	// them to be told from its double, and no car of either drawn as what it is.)
-	std::unordered_set<std::string> mods_read;
-	int local_mods = 0, local_models = 0;
+	std::vector<n3d::PackSource> packs;
+	int local_models = 0;
 	// Whatever goes wrong over one mod (the memory running out over its list, its name, its paths) leaves
 	// that mod out, and the others are read: each has a try block of its own.
-	int mods_failed = 0;
-	wchar_t path[MAX_PATH];
-	try
+	int mods_failed = places.failed;
+	for (size_t i = 0; i < places.mods.size() && i < seen.mods.size(); ++i)
 	{
-		if (swprintf(path, MAX_PATH, L"%ls\\resources\\trains\\mod.txt", game) > 0)
-			read_one(path, std::string());
-		// models for the game's own trains: resources/trains/nimby3d/manifest.json, its source "builtin"
-		note_pack(std::string(), std::wstring(game) + L"\\resources\\trains\\nimby3d\\");
-	}
-	catch (...)
-	{
-		++mods_failed;
-	}
-	// the Workshop's mods: steamapps\workshop\content\<the game's id>\<mod>\mod.txt, beside steamapps\common\<the game>
-	{
-		wchar_t pattern[MAX_PATH];
-		WIN32_FIND_DATAW fd;
-		HANDLE h = swprintf(pattern, MAX_PATH, L"%ls\\..\\..\\workshop\\content\\1134710\\*", game) > 0 ? FindFirstFileW(pattern, &fd) : INVALID_HANDLE_VALUE;
-		if (h != INVALID_HANDLE_VALUE)
+		const n3d::ModPlace &p = places.mods[i];
+		try
 		{
-			do
-			{
-				if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 || fd.cFileName[0] == L'.')
-					continue;
-				try
-				{
-					// (a path too long for the buffer is cut short by swprintf, which then says so: not read as
-					// whatever the cut path names)
-					const std::string mod = utf8_name(fd.cFileName);
-					if (mod.empty() || swprintf(path, MAX_PATH, L"%ls\\..\\..\\workshop\\content\\1134710\\%ls\\mod.txt", game, fd.cFileName) < 0)
-						continue;
-					mods_read.insert(mod);
-					read_one(path, mod);
-					// and the models it brings, if any: files of its nimby3d folder, by their plain names
-					note_pack(mod, std::wstring(game) + L"\\..\\..\\workshop\\content\\1134710\\" + fd.cFileName + L"\\nimby3d\\");
-				}
-				catch (...)
-				{
-					++mods_failed;
-				}
-			} while (FindNextFileW(h, &fd));
-			FindClose(h);
+			if (seen.mods[i].list)
+				read_one(p);
+			// and the models it brings, if any: files of its nimby3d folder, by their plain names
+			if (!seen.mods[i].manifest)
+				continue;
+			n3d::PackSource src;
+			src.mod = p.mod;
+			src.sig = seen.mods[i].pack_sig;
+			src.read = [folder = p.pack, &read_bytes](const std::string &name, std::vector<uint8_t> &out) {
+				wchar_t wname[MAX_PATH];
+				if (MultiByteToWideChar(CP_UTF8, 0, name.c_str(), -1, wname, MAX_PATH) == 0)
+					return false;
+				// (of a manifest no more than tells that it is larger than one may be: the library says so)
+				if (name == "manifest.json")
+					return read_bytes((folder + wname).c_str(), out, n3d::kManifestBytes + 65536) || !out.empty();
+				return read_bytes((folder + wname).c_str(), out, size_t(64) << 20);
+			};
+			packs.push_back(std::move(src));
+			local_models += p.where == 2 ? 1 : 0;
+		}
+		catch (...)
+		{
+			++mods_failed;
 		}
 	}
-	// The player's own (local) mods: <Saved Games>\Weird and Wry\NIMBY Rails\mods\<mod>\mod.txt, beside the
-	// saves (N3D_MODS_DIR: elsewhere, for tests). A mod is known by its folder's name, as a Workshop item is by
-	// its number, and its nimby3d\manifest.json names that folder as its source (the train editor writes so).
+	for (const std::string &mod : places.doubles)
 	{
-		wchar_t mods[MAX_PATH] = L"";
-		DWORD n = GetEnvironmentVariableW(L"N3D_MODS_DIR", mods, MAX_PATH);
-		if (n == 0 || n >= MAX_PATH)
+		try
 		{
-			wchar_t home[MAX_PATH];
-			const DWORD hn = GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH);
-			mods[0] = 0;
-			if (hn > 0 && hn < MAX_PATH - 64)
-				swprintf(mods, MAX_PATH, L"%ls\\Saved Games\\Weird and Wry\\NIMBY Rails\\mods", home);
+			made.said_lists.push_back(said("trains: the local mod in the folder %s has the name of a Workshop item read before it: one name, one mod, so it is not read (give the folder a name of its own)", mod.c_str()));
 		}
-		wchar_t local_pattern[MAX_PATH];
-		WIN32_FIND_DATAW lf;
-		HANDLE lh = mods[0] != 0 && swprintf(local_pattern, MAX_PATH, L"%ls\\*", mods) > 0 ? FindFirstFileW(local_pattern, &lf) : INVALID_HANDLE_VALUE;
-		if (lh != INVALID_HANDLE_VALUE)
+		catch (...)
 		{
-			do
-			{
-				if ((lf.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 || lf.cFileName[0] == L'.' || (lf.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
-					continue;
-				if (swprintf(path, MAX_PATH, L"%ls\\%ls\\mod.txt", mods, lf.cFileName) < 0 || GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
-					continue;
-				try
-				{
-					const std::string mod = utf8_name(lf.cFileName);
-					if (mod.empty())
-						continue;
-					if (!mods_read.insert(mod).second)
-					{
-						made.said_lists.push_back(said("trains: the local mod in the folder %s has the name of a Workshop item read before it: one name, one mod, so it is not read (give the folder a name of its own)", mod.c_str()));
-						continue;
-					}
-					read_one(path, mod);
-					++local_mods;
-					if (note_pack(mod, std::wstring(mods) + L"\\" + lf.cFileName + L"\\nimby3d\\"))
-						++local_models;
-				}
-				catch (...)
-				{
-					++mods_failed;
-				}
-			} while (FindNextFileW(lh, &lf));
-			FindClose(lh);
 		}
+		issue("list", "local_mod_name_taken", &mod, none, none, "the local mod's folder has the name of a Workshop item: one name, one mod, so it is not read (give the folder a name of its own)");
 	}
 	try
 	{
@@ -7043,6 +7128,7 @@ void read_rolling_stock()
 		stock = n3d::RollingStock();
 		packs.clear();
 		made.files = 0;
+		made.failed = true;
 		try
 		{
 			made.said_lists.push_back(said("trains: the lists could not be worked out (out of memory?): no car is told apart this time"));
@@ -7050,46 +7136,54 @@ void read_rolling_stock()
 		catch (...)
 		{
 		}
+		issue("list", "lists_failed", nullptr, none, none, "the lists could not be worked out (out of memory?)");
+		if (!first)
+			return; // (what is in use stays)
 	}
+	uint64_t print = 0;
 	try
 	{
 		if (mods_failed > 0)
+		{
 			made.said_lists.push_back(said("trains: %d mods could not be gone through (out of memory?): left out, the others are read", mods_failed));
-		made.said_lists.push_back(said("trains: %d local mods read (%d with models of their own)", local_mods, local_models));
+			issue("other", "mods_skipped", nullptr, none, none, "mods could not be gone through (out of memory?): left out, the others are read", mods_failed);
+		}
+		made.said_lists.push_back(said("trains: %d local mods read (%d with models of their own)", places.local, local_models));
 		if (stock.left_out.units + stock.left_out.trains + stock.left_out.compositions > 0)
 			made.said_lists.push_back(said("trains: past what a list may hold and left out: %zu units, %zu trains, %zu compositions (rollingstock.h, kStockUnits and the limits beside it)",
 				stock.left_out.units, stock.left_out.trains, stock.left_out.compositions));
 		made.said_lists.push_back(said("trains: %zu units in %zu trains read from %d lists (the game's and the Workshop's, from %s): each car is drawn as the kind of vehicle its unit is",
-			stock.units.size(), stock.train_count(), made.files, utf8_name(game).c_str()));
-		made.stock = stock; // (a copy: the reader goes on with its own for the packs)
+			stock.units.size(), stock.train_count(), made.files, n3d::utf8_name(rd.game.c_str()).c_str()));
+		print = stock.fingerprint();
+		made.stock_same = !first && print == rd.stock_print;
+		if (!made.stock_same)
+		{
+			made.stock = stock; // (a copy: the reader keeps its own, for the packs and for the next read)
+			if (!first)
+				made.units_now = n3d::units_now(rd.stock, stock);
+		}
 	}
 	catch (...)
 	{
+		if (!first)
+			throw;
 		made.stock = n3d::RollingStock();
 	}
-	g_stock_stage.store(2, std::memory_order_release);
+	made.mods = places.workshop + places.local;
+	made.units = stock.units.size();
+	made.compositions = stock.compositions.size();
+	if (first)
+		g_stock_stage.store(2, std::memory_order_release);
 
-	// ---- the packs
-	n3d::VehicleLibrary models;
+	// ---- the packs: those whose files are as they were are taken as they were last read
+	n3d::PacksRead read = n3d::read_packs(packs, rd.packs); // (a pack that cannot be read through is left out there, with a note)
+	made.not_opened = made.not_opened || read.not_opened > 0;
 	std::vector<int32_t> unit_model(stock.units.size(), -1);
 	int with_model = 0;
-	for (const Pack &pack : packs)
 	{
-		const auto read_model_file = [&](const std::string &name, std::vector<uint8_t> &out) {
-			wchar_t wname[MAX_PATH];
-			if (MultiByteToWideChar(CP_UTF8, 0, name.c_str(), -1, wname, MAX_PATH) == 0)
-				return false;
-			// (of a manifest no more than tells that it is larger than one may be: the library says so)
-			if (name == "manifest.json")
-				return read_bytes((pack.folder + wname).c_str(), out, n3d::kManifestBytes + 65536) || !out.empty();
-			return read_bytes((pack.folder + wname).c_str(), out, size_t(64) << 20);
-		};
-		models.add_mod(pack.mod, read_model_file); // (a pack that cannot be read through is left out there, with a note)
-	}
-	{
-		std::unordered_map<std::string, int32_t> model_of; // mod / unit -> its model (the first of a name, as find() has it)
-		for (size_t m = 0; m < models.models.size(); ++m)
-			model_of.emplace(models.models[m].mod + "/" + models.models[m].unit, int32_t(m));
+		std::unordered_map<std::string, int32_t> model_of; // mod / unit -> its model (the first of a name)
+		for (size_t m = 0; m < read.models.size(); ++m)
+			model_of.emplace(read.models[m]->mod + "/" + read.models[m]->unit, int32_t(m));
 		for (size_t u = 0; u < stock.units.size(); ++u)
 		{
 			const auto it = model_of.find(stock.units[u].mod + "/" + stock.units[u].id);
@@ -7103,10 +7197,8 @@ void read_rolling_stock()
 	// nimby3d_vehicles.txt beside nimby3d.ini: units that borrow another unit's model, a line each,
 	// "<mod>/<unit> = <mod>/<unit>" ("game" for the game's own trains; # starts a comment)
 	{
-		wchar_t list_path[MAX_PATH];
-		swprintf(list_path, MAX_PATH, L"%ls\\nimby3d_vehicles.txt", g_dir);
 		std::vector<uint8_t> text;
-		if (read_bytes(list_path, text, size_t(1) << 20))
+		if (read_bytes(rd.borrow_list.c_str(), text, size_t(1) << 20))
 		{
 			const std::string all(text.begin(), text.end());
 			size_t a = 0;
@@ -7144,10 +7236,13 @@ void read_rolling_stock()
 				if (eq == std::string::npos || !split(trim(line.substr(0, eq)), fm, fu) || !split(trim(line.substr(eq + 1)), tm, tu))
 				{
 					if (++bad <= 20)
+					{
 						made.said_packs.push_back(said("vehicle models: nimby3d_vehicles.txt: a line not of the form <mod>/<unit> = <mod>/<unit>: %s", trim(line).c_str()));
+						issue("other", "borrow_line_bad", nullptr, none, "nimby3d_vehicles.txt", "a line not of the form <mod>/<unit> = <mod>/<unit>: " + trim(line));
+					}
 					continue;
 				}
-				const int32_t m = models.find(tm, tu);
+				const int32_t m = n3d::find_model(read.models, tm, tu);
 				int matched = 0;
 				for (size_t u = 0; u < stock.units.size(); ++u)
 					if (stock.units[u].mod == fm && stock.units[u].id == fu)
@@ -7159,8 +7254,12 @@ void read_rolling_stock()
 				if (m < 0 || matched == 0)
 				{
 					if (++bad <= 20)
-						made.said_packs.push_back(said("vehicle models: nimby3d_vehicles.txt: %s/%s borrows %s/%s, but %s", fm.empty() ? "game" : fm.c_str(), fu.c_str(), tm.empty() ? "game" : tm.c_str(), tu.c_str(),
-							m < 0 ? "no model of that name was found" : "no unit of that name is in the lists"));
+					{
+						const std::string what = said("%s/%s borrows %s/%s, but %s", fm.empty() ? "game" : fm.c_str(), fu.c_str(), tm.empty() ? "game" : tm.c_str(), tu.c_str(),
+							m < 0 ? "no model of that name was found" : "no unit of that name is in the lists");
+						made.said_packs.push_back("vehicle models: nimby3d_vehicles.txt: " + what);
+						issue("other", "borrow_not_found", &fm, fu, "nimby3d_vehicles.txt", what);
+					}
 					continue;
 				}
 				++lent;
@@ -7169,69 +7268,693 @@ void read_rolling_stock()
 			made.said_packs.push_back(said("vehicle models: nimby3d_vehicles.txt: %d units borrow a model%s", lent, bad ? " (some lines could not be used, see above)" : ""));
 		}
 	}
-	for (const std::string &note : models.notes)
+	for (const std::string &note : read.notes)
 		made.said_packs.push_back("vehicle models: " + note);
-	if (models.notes_left_out > 0)
-		made.said_packs.push_back(said("vehicle models: and %zu more of the like, not listed", models.notes_left_out));
-	if (!models.models.empty())
-		made.summary = std::to_string(models.models.size()) + " models for " + std::to_string(with_model) + " units";
-	// N3D_TEST_MODEL=<mod>/<unit>: every car drawn with that model (the replay host has no such trains)
-	char test[160];
+	if (read.notes_left_out > 0)
+		made.said_packs.push_back(said("vehicle models: and %zu more of the like, not listed", read.notes_left_out));
+	for (const n3d::VehicleIssue &i : read.issues)
+	{
+		issue(i.kind, i.code, &i.mod, i.unit, i.file, i.detail);
+		// (a model a manifest names that is not used: an issue that names its unit - but for those of a
+		// model's textures: that model is used, a material of it in its plain colour)
+		made.refused += (!i.unit.empty() && !n3d::issue_of_a_texture(i)) || strcmp(i.code, "model_entry_incomplete") == 0 ? 1 : 0;
+	}
+	made.issues_left_out += read.issues_left_out;
+	if (!read.models.empty())
+		made.summary = std::to_string(read.models.size()) + " models for " + std::to_string(with_model) + " units";
+	// N3D_TEST_MODEL=<mod>/<unit>: every car drawn with that model (the replay host has no such trains).
+	// Several, with | between them: every car is drawn with each in turn, for N3D_TEST_MODEL_PICTURES
+	// pictures (60 if that is not said), and the last stays - trains that come into view and leave it.
+	char test[2048];
 	const DWORD tn = GetEnvironmentVariableA("N3D_TEST_MODEL", test, sizeof(test));
 	if (tn > 0 && tn < sizeof(test))
 	{
-		const std::string t(test);
-		const size_t slash = t.find('/');
-		if (slash != std::string::npos)
-			made.test_model = models.find(t.substr(0, slash), t.substr(slash + 1));
-		made.said_packs.push_back(said("vehicle models: every car drawn as %s (%s)", test, made.test_model >= 0 ? "found" : "NOT found"));
+		const std::string all(test);
+		for (size_t a = 0; a <= all.size();)
+		{
+			const size_t e = std::min(all.find('|', a), all.size());
+			const std::string t = all.substr(a, e - a);
+			const size_t slash = t.find('/');
+			made.test_model = slash != std::string::npos ? n3d::find_model(read.models, t.substr(0, slash), t.substr(slash + 1)) : -1;
+			made.test_tour.push_back(made.test_model);
+			made.said_packs.push_back(said("vehicle models: every car drawn as %s (%s)", t.c_str(), made.test_model >= 0 ? "found" : "NOT found"));
+			a = e + 1;
+		}
 	}
-	made.said_packs.push_back(said("vehicle models: %zu models read (%.1f MB of files read, %.1f MB kept for the card)", models.models.size(),
-		double(models.read_bytes) / 1048576.0, double(models.kept_bytes) / 1048576.0));
-	made.models = std::move(models);
+	made.said_packs.push_back(said("vehicle models: %zu models read (%.1f MB of files read, %.1f MB kept for the card, %.1f MB of texture files kept)", read.models.size(),
+		double(read.read_bytes) / 1048576.0, double(read.kept_bytes) / 1048576.0, double(read.texture_bytes) / 1048576.0));
+	made.manifests = int(packs.size());
+	made.with_model = with_model;
+	made.packs_read = read.packs_read;
+	made.packs_as_were = read.packs_as_were;
+	made.models = std::move(read.models);
 	made.unit_model = std::move(unit_model);
-	g_stock_stage.store(3, std::memory_order_release);
+	// (only now, when nothing more can go wrong, is it what the next read is compared with)
+	rd.packs = std::move(read.cache);
+	if (!made.stock_same)
+	{
+		rd.stock = std::move(stock);
+		rd.stock_print = print;
+	}
+	QueryPerformanceCounter(&t1);
+	made.ms = double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(g_qpc_freq.QuadPart);
 }
 
-DWORD WINAPI stock_worker(void *)
+// The reader, after its first read: looks at the files every so often and reads again when they have
+// changed and settled (stock_reload.h, ReloadTimer). Never returns.
+void stock_watch(StockReader &rd, n3d::ReloadTimer &timer)
 {
+	// (what it reads from now on is wanted in a few seconds, not in this picture: the game's own threads first)
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+	for (;;)
+	{
+		Sleep(DWORD(timer.wait()));
+		// (not before what was made last is taken: there is one place to hand things over in)
+		if (g_stock_stage.load(std::memory_order_acquire) != 4)
+			continue;
+		// what the render thread left there of the tables it had before: let go of here, off its thread
+		if (g_stock_made.gen != 0)
+			g_stock_made = StockMade();
+		n3d::ModPlaces places;
+		n3d::StockSeen seen;
+		uint64_t all = 0;
+		try
+		{
+			places = n3d::find_mods(rd.game, rd.local_dir);
+			seen = n3d::look_at_mods(places, rd.borrow_list);
+			all = seen.all();
+			if (!timer.look(int64_t(GetTickCount64()), all))
+				continue;
+		}
+		catch (...)
+		{
+			continue; // (looked at again in a while)
+		}
+		StockMade &made = g_stock_made;
+		made.gen = ++rd.gen;
+		g_stock_begun.store(rd.gen, std::memory_order_release);
+		try
+		{
+			made.changed = n3d::diff_seen(rd.seen, seen);
+			made.changed.again = timer.again_now; // (nothing changed: the read before could not open a file)
+			read_rolling_stock(rd, places, seen, false);
+			if (!made.failed)
+				rd.seen = std::move(seen);
+		}
+		catch (...)
+		{
+			made.failed = true;
+		}
+		// (read or not, the files as they were are done with: they are read again when they change again -
+		// or, if one of them could not be opened, in a while without that, a few times: ReloadTimer)
+		timer.read_done(int64_t(GetTickCount64()), all, made.not_opened && !made.failed);
+		g_stock_stage.store(5, std::memory_order_release);
+	}
+}
+
+// The reader's thread (`watch` not null: it stays and watches the files); without a thread, called once
+// by the render thread itself.
+DWORD WINAPI stock_worker(void *watch)
+{
+	StockReader &rd = g_stock_reader;
+	StockMade &made = g_stock_made;
+	n3d::ReloadTimer timer;
+	bool lists_made = false;
 	try
 	{
-		read_rolling_stock();
+		// (N3D_GAME_DIR: where the game is, for the replay host, which runs elsewhere)
+		wchar_t game[MAX_PATH];
+		const DWORD got = GetEnvironmentVariableW(L"N3D_GAME_DIR", game, MAX_PATH);
+		rd.game = got == 0 || got >= MAX_PATH ? std::wstring(g_dir) : std::wstring(game);
+		// The player's own (local) mods: <Saved Games>\Weird and Wry\NIMBY Rails\mods\<mod>\mod.txt, beside the
+		// saves (N3D_MODS_DIR: elsewhere, for tests). A mod is known by its folder's name, as a Workshop item is by
+		// its number, and its nimby3d\manifest.json names that folder as its source (the train editor writes so).
+		wchar_t mods[MAX_PATH] = L"";
+		const DWORD n = GetEnvironmentVariableW(L"N3D_MODS_DIR", mods, MAX_PATH);
+		if (n == 0 || n >= MAX_PATH)
+		{
+			wchar_t home[MAX_PATH];
+			const DWORD hn = GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH);
+			mods[0] = 0;
+			if (hn > 0 && hn < MAX_PATH - 64)
+				swprintf(mods, MAX_PATH, L"%ls\\Saved Games\\Weird and Wry\\NIMBY Rails\\mods", home);
+		}
+		rd.local_dir = mods;
+		rd.borrow_list = std::wstring(g_dir) + L"\\nimby3d_vehicles.txt";
+		const n3d::ModPlaces places = n3d::find_mods(rd.game, rd.local_dir);
+		n3d::StockSeen seen = n3d::look_at_mods(places, rd.borrow_list);
+		timer.read_done(int64_t(GetTickCount64()), seen.all());
+		made.gen = rd.gen = 1;
+		read_rolling_stock(rd, places, seen, true);
+		lists_made = true;
+		rd.seen = std::move(seen);
 	}
 	catch (...)
 	{
-		// (Only past the lists can anything be thrown this far - they are handed over whatever happens -:
-		// over the packs as a whole, then. What was made so far is what there is: no models.)
+		// (Past the lists - they are handed over whatever happens - this is of the packs as a whole. What was
+		// made so far is what there is: no models.)
+		lists_made = lists_made || g_stock_stage.load(std::memory_order_acquire) >= 2;
 		try
 		{
-			g_stock_made.said_packs.push_back("vehicle models: the packs could not be read through (out of memory?): no car has a model of its own this time");
+			made.gen = rd.gen = 1;
+			StockIssue i;
+			i.kind = lists_made ? "manifest" : "list";
+			i.code = lists_made ? "packs_read_failed" : "lists_failed";
+			i.detail = lists_made ? "the packs could not be read through (out of memory?): no car has a model of its own this time" : "the lists could not be read (out of memory?)";
+			made.failed = made.failed || !lists_made;
+			made.issues.push_back(i);
+			made.said_packs.push_back(lists_made ? "vehicle models: the packs could not be read through (out of memory?): no car has a model of its own this time" :
+				"trains: the lists could not be read (out of memory?): no car is told apart this time");
 		}
 		catch (...)
 		{
 		}
 	}
 	// (never left short of its last stage: the render thread asks for it every picture)
+	timer.read_done(int64_t(GetTickCount64()), timer.in_use, made.not_opened && !made.failed);
 	g_stock_stage.store(3, std::memory_order_release);
+	if (watch != nullptr)
+		stock_watch(rd, timer);
 	return 0;
 }
 
-// Whether the lists are read: the trains can be told apart. The first call sets the reader to work;
-// each call takes over what it has made since (the lists, then the packs).
-bool stock_ready()
+// ---- what the health lines are told of the mods (health.h)
+int g_issues_gen = 0, g_issues_said = 0, g_issues_more = 0; // the `issue` lines of the read in use: written, and not written for being too many
+// ... of them, those of the card, one of a kind (bit 0 card_full, 1 upload_failed, 2 limit_frame_triangles, 3 textures_unsupported, 4 texture_card_full, 5 texture_upload_failed, 6 textures_late)
+uint32_t g_gpu_issues_said = 0;
+// (they are counted read by read)
+void health_issues_of(int gen)
 {
-	if (g_stock_read && g_models_read)
-		return true;
-	int stage = g_stock_stage.load(std::memory_order_acquire);
-	if (stage == 0)
+	if (gen == g_issues_gen)
+		return;
+	g_issues_gen = gen;
+	g_issues_said = g_issues_more = 0;
+	g_gpu_issues_said = 0;
+}
+// One thing not used, cut or refused, of read `gen`: a line of its own while they are few
+// (n3d::kHealthIssues a read), then counted. Returns whether it was written.
+bool health_issue(int gen, const StockIssue &i)
+{
+	health_issues_of(gen);
+	if (g_issues_said >= n3d::kHealthIssues)
 	{
-		g_stock_stage.store(1, std::memory_order_release);
-		g_stock_thread = CreateThread(nullptr, 0, &stock_worker, nullptr, 0, nullptr);
-		if (g_stock_thread == nullptr)
-			stock_worker(nullptr); // (no thread to be had: here and now, as it used to be)
-		stage = g_stock_stage.load(std::memory_order_acquire);
+		++g_issues_more;
+		return false;
 	}
-	if (!g_stock_read && stage >= 2)
+	++g_issues_said;
+	n3d::HealthLine l("issue");
+	l.num("gen", gen).word("kind", i.kind).word("code", i.code);
+	if (i.of_mod)
+		l.text("mod", i.mod.empty() ? std::string("game") : i.mod);
+	l.text_if("unit", i.unit).text_if("file", i.file);
+	if (i.n >= 0)
+		l.num("n", i.n);
+	l.text_if("detail", i.detail);
+	health(l);
+	return true;
+}
+// ... and how many more there were than lines (said again whenever it grows)
+void health_issues_more()
+{
+	if (g_issues_more > 0)
+		health(n3d::HealthLine("issues_more").num("gen", g_issues_gen).num("n", g_issues_more));
+}
+// Something of the card's (a model that cannot be sent, cars turned away): once a read, however many
+// models or pictures it is true of.
+void health_gpu_issue(int bit, const char *kind, const char *code, const n3d::VehicleModel *vm, const std::string &detail, long long n = -1)
+{
+	health_issues_of(g_stock_gen);
+	if ((g_gpu_issues_said >> bit) & 1u)
+		return;
+	g_gpu_issues_said |= 1u << bit;
+	StockIssue i;
+	i.kind = kind;
+	i.code = code;
+	if (vm != nullptr)
+	{
+		i.of_mod = true;
+		i.mod = vm->mod;
+		i.unit = vm->unit;
+	}
+	i.detail = detail;
+	i.n = n;
+	if (!health_issue(g_stock_gen, i))
+		health_issues_more();
+}
+// The `stock` line of a read in use, and the issues of it before: when the line is there, they all are.
+void health_stock(const StockMade &made, const char *state)
+{
+	health_issues_of(made.gen);
+	for (const StockIssue &i : made.issues)
+		health_issue(made.gen, i);
+	g_issues_more += int(std::min<size_t>(made.issues_left_out, 1000000));
+	health_issues_more();
+	n3d::HealthLine l("stock");
+	l.word("state", state).num("gen", made.gen).num("in_use", g_stock_gen);
+	if (g_stock_gen == made.gen)
+		l.num("mods", made.mods).num("lists", made.files).num("units", (long long)made.units).num("compositions", (long long)made.compositions).num("manifests", made.manifests)
+			.num("models", (long long)g_vmodels.size()).num("refused", made.refused).num("own", made.with_model);
+	l.num("ms", (long long)std::llround(made.ms)).num("issues", (long long)(made.issues.size() + made.issues_left_out)).num("watch", g_stock_watched ? 1 : 0);
+	health(l);
+	if (g_stock_gen == made.gen)
+		g_stock_health = l.str();
+	g_stock_off_said = false; // (said again after this line, if the trains are off: the last line is what holds)
+}
+
+// ---- the models' textures (model_textures.h) on their way to the card
+// A texture goes to the card when a car is first to be drawn with a model painted with it. Its file,
+// kept as it was read, is unpacked and its smaller copies are made by a thread of its own (a texture
+// of 2048 pixels a side takes a tenth of a second and more: the game's picture cannot wait for that),
+// and the render thread sends what that thread has ready: no more than kTextureUploadBytes in one
+// picture of the game (the first whatever its size), no more than kTextureCardBytes in all. Until a
+// model's textures are all on the card its cars keep the generic model, as they do while the model
+// itself waits its turn (send_model). A model whose textures have no room there, or one of which the
+// card will not take, is drawn in its plain colours: it is never left out for them. Nor does it wait
+// for ever: one that has waited kTextureLateMs is drawn in its plain colours until its textures are
+// there, and the health lines say that it waits (textures_late).
+// A model asks for its textures in every picture it is in view without them, and the thread works
+// for those that ask: what it is asked, in which order it unpacks, and what becomes of a texture
+// whose model asks no more - its train left the view, the 3D view was closed, the models were
+// switched off - is model_textures.h's (TextureQueue). Here are the thread, its lock and the card.
+constexpr size_t kTextureUploadBytes = size_t(16) << 20;
+constexpr uint64_t kTextureCardBytes = uint64_t(512) << 20;
+size_t g_texture_sent_bytes = 0; // this picture's
+struct TextureWork
+{
+	SRWLOCK lock = SRWLOCK_INIT;
+	CONDITION_VARIABLE wake = CONDITION_VARIABLE_INIT;
+	n3d::TextureQueue<n3d::TexturePtr, std::unique_ptr<n3d::TextureMips>> queue; // what is asked for, what lies unpacked (under the lock)
+	int thread = 0; // 0 not begun; 1 there; -1 none to be had: the render thread unpacks them itself
+};
+TextureWork g_texture_work;
+uint64_t g_textures_unpacked = 0; // how many went through it, for the log
+
+std::unique_ptr<n3d::TextureMips> texture_unpacked(const n3d::ModelTexture &tex)
+{
+	try
+	{
+		n3d::TexturePixels px;
+		std::string why;
+		const char *code = "";
+		if (!n3d::texture_decode(tex.png.data(), tex.png.size(), px, why, code))
+			return nullptr; // (never: the reader unpacked this very file once)
+		auto mips = std::make_unique<n3d::TextureMips>();
+		n3d::texture_mips(px, *mips);
+		return mips->levels > 0 ? std::move(mips) : nullptr;
+	}
+	catch (...)
+	{
+		return nullptr;
+	}
+}
+DWORD WINAPI texture_worker(LPVOID)
+{
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+	TextureWork &w = g_texture_work;
+	for (;;)
+	{
+		n3d::TexturePtr tex;
+		AcquireSRWLockExclusive(&w.lock);
+		// (it rests until a model asks or a picture begins - and, while anything is asked for or lies
+		// unpacked, looks at the clock every second, for when no picture comes any more: that is let go then)
+		while (!w.queue.next(tex))
+			if (!SleepConditionVariableSRW(&w.wake, &w.lock, w.queue.known.empty() ? INFINITE : 1000, 0))
+				w.queue.idle(int64_t(GetTickCount64()));
+		const uint32_t round = w.queue.round;
+		ReleaseSRWLockExclusive(&w.lock);
+		// (N3D_TEST_TEXTURE_MS, for the replay: every texture takes so much longer to unpack - a slow disk
+		// or processor, as it were, so that what a model does that waits long for its textures can be seen)
+		static const DWORD slow = [] {
+			double ms = 0;
+			return env_number(L"N3D_TEST_TEXTURE_MS", ms) && ms > 0 ? DWORD(std::min(ms, 60000.0)) : DWORD(0);
+		}();
+		if (slow != 0)
+			Sleep(slow);
+		std::unique_ptr<n3d::TextureMips> mips = texture_unpacked(*tex);
+		const uint64_t bytes = mips ? mips->px.size() : 0;
+		AcquireSRWLockExclusive(&w.lock);
+		w.queue.done(tex->sha, round, std::move(mips), bytes); // (kept only if it is still asked for)
+		ReleaseSRWLockExclusive(&w.lock);
+	}
+}
+// A texture unpacked for the card: 1 `out` is it, 0 not yet (it is asked for), -1 it cannot be had.
+// `take`: the card takes it in this picture, if it is there; without, this only says that the model
+// still wants it. Asked in every picture a model is in view without the texture: the thread works for
+// those that ask, and what nobody asks for any more is forgotten (model_textures.h, TextureQueue).
+int texture_ready(const n3d::TexturePtr &tex, bool take, std::unique_ptr<n3d::TextureMips> &out)
+{
+	TextureWork &w = g_texture_work;
+	if (w.thread == 0)
+	{
+		const HANDLE thread = CreateThread(nullptr, 0, &texture_worker, nullptr, 0, nullptr);
+		w.thread = thread != nullptr ? 1 : -1;
+		if (thread != nullptr)
+			CloseHandle(thread);
+	}
+	if (w.thread < 0)
+	{
+		if (!take)
+			return 0;
+		out = texture_unpacked(*tex);
+		++g_textures_unpacked;
+		return out ? 1 : -1;
+	}
+	int got = 0;
+	AcquireSRWLockExclusive(&w.lock);
+	try
+	{
+		got = w.queue.ask(tex->sha, tex, take, out);
+	}
+	catch (...)
+	{
+		got = 0; // (no memory to ask by: asked again in the next picture)
+	}
+	ReleaseSRWLockExclusive(&w.lock);
+	WakeAllConditionVariable(&w.wake);
+	g_textures_unpacked += got != 0 ? 1 : 0;
+	return got;
+}
+// A picture begins: what no model has asked for in a long while is forgotten, and what lies unpacked
+// for models that ask no more makes room for what is wanted now (TextureQueue::begin_picture). The log
+// is told when textures were let go unused - not picture by picture: at most every ten seconds.
+void textures_begin_picture()
+{
+	TextureWork &w = g_texture_work;
+	if (w.thread < 0)
+		return; // (no thread: nothing is asked of one)
+	AcquireSRWLockExclusive(&w.lock);
+	const bool wake = w.queue.begin_picture(int64_t(GetTickCount64()));
+	const uint64_t dropped = w.queue.dropped, unpacked = w.queue.dropped_unpacked, bytes = w.queue.dropped_bytes;
+	ReleaseSRWLockExclusive(&w.lock);
+	if (wake)
+		WakeAllConditionVariable(&w.wake);
+	static uint64_t said = 0, said_at = 0;
+	const uint64_t now = GetTickCount64();
+	if (dropped != said && (said == 0 || now - said_at >= 10000))
+	{
+		said = dropped;
+		said_at = now;
+		logf("vehicle models: %llu textures so far were asked for by models that then left the view (or were drawn otherwise) before the card had them: forgotten, %llu of them unpacked (%.1f MB); they are asked for again when their models are in view again",
+			(unsigned long long)dropped, (unsigned long long)unpacked, double(bytes) / 1048576.0);
+	}
+}
+// The mods were read again: what was asked for is asked again by the models that are still there.
+void textures_forget_asked()
+{
+	TextureWork &w = g_texture_work;
+	AcquireSRWLockExclusive(&w.lock);
+	w.queue.forget();
+	ReleaseSRWLockExclusive(&w.lock);
+}
+// One on the card, with its smaller copies. Its colours stay as the screen shows them, like the colours
+// of the models' vertices (no conversion on the way in or out: ps_car_tex takes both the same way).
+ID3D11ShaderResourceView *texture_to_card(ID3D11Device *dev, const n3d::TextureMips &mips)
+{
+	D3D11_TEXTURE2D_DESC d = {};
+	d.Width = mips.w; d.Height = mips.h; d.MipLevels = mips.levels; d.ArraySize = 1;
+	d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+	d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_IMMUTABLE; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	D3D11_SUBRESOURCE_DATA init[16] = {};
+	if (mips.levels == 0 || mips.levels > 16 || mips.levels != n3d::texture_levels(mips.w, mips.h) || mips.px.size() != n3d::texture_card_bytes(mips.w, mips.h))
+		return nullptr;
+	size_t at = 0;
+	for (uint32_t l = 0; l < mips.levels; ++l)
+	{
+		const uint32_t w = std::max<uint32_t>(1, mips.w >> l), h = std::max<uint32_t>(1, mips.h >> l);
+		init[l].pSysMem = mips.px.data() + at;
+		init[l].SysMemPitch = w * 4;
+		at += size_t(w) * h * 4;
+	}
+	ID3D11Texture2D *t = nullptr;
+	ID3D11ShaderResourceView *view = nullptr;
+	if (FAILED(dev->CreateTexture2D(&d, init, &t)) || FAILED(dev->CreateShaderResourceView(t, nullptr, &view)))
+		view = nullptr;
+	safe_release(t);
+	return view;
+}
+// A model gives back what it holds of the card's textures (they stay there while another model holds
+// them, or until the mods are read again: stock_swap).
+void model_textures_back(Gfx::ModelTextures &mp)
+{
+	for (const std::string &sha : mp.took)
+		g.textures.give_back(sha);
+	mp.took.clear();
+	mp.srv.clear();
+}
+// Model m's textures to the card, as far as this picture goes. Returns whether that is settled: they
+// are all there, or the model has none, or it is to be drawn in its plain colours - for good, or, having
+// waited long for them, until they are there.
+bool settle_model_textures(ID3D11Device *dev, size_t m)
+{
+	if (m >= g.model_textures.size() || m >= g_vmodels.size())
+		return true;
+	Gfx::ModelTextures &mp = g.model_textures[m];
+	const n3d::VehicleModel &vm = (*g_vmodels[m]);
+	if (vm.textures.empty() || mp.state != 0)
+		return true;
+	const auto plain = [&](int bit, const char *code, const std::string &detail) {
+		model_textures_back(mp);
+		mp.state = 2;
+		static int said = 0;
+		if (said++ < 6)
+			logf("vehicle models: %s/%s is drawn in its plain colours: %s", vm.mod.empty() ? "game" : vm.mod.c_str(), vm.unit.c_str(), detail.c_str());
+		health_gpu_issue(bit, "gpu", code, &vm, detail + "; the model is drawn in its plain colours");
+		return true;
+	};
+	if (g.ps_car_tex == nullptr || g.vs_model_tex == nullptr || g.il_model_tex == nullptr)
+		return plain(3, "textures_unsupported", "the graphics card could not make what drawing textures on models needs");
+	mp.srv.resize(vm.textures.size(), nullptr);
+	// what of its textures the card has not: is there room for all of that?
+	uint64_t need = 0;
+	for (size_t i = 0; i < vm.textures.size(); ++i)
+		if (mp.srv[i] == nullptr && g.textures.held.count(vm.textures[i]->sha) == 0)
+			need += n3d::texture_card_bytes(vm.textures[i]->w, vm.textures[i]->h);
+	if (g.textures.bytes + need > kTextureCardBytes)
+		return plain(4, "texture_card_full", "the textures on the graphics card take as much as they may (" + std::to_string(kTextureCardBytes >> 20) + " MB), and this model's have no room there");
+	bool waiting = false;
+	for (size_t i = 0; i < vm.textures.size(); ++i)
+	{
+		if (mp.srv[i] != nullptr)
+			continue;
+		const n3d::TexturePtr &tex = vm.textures[i];
+		if (ID3D11ShaderResourceView *const *there = g.textures.take(tex->sha))
+		{
+			mp.srv[i] = *there;
+			mp.took.push_back(tex->sha);
+			continue;
+		}
+		const uint64_t bytes = n3d::texture_card_bytes(tex->w, tex->h);
+		// (asked for also in a picture that has sent its share: only what is asked for picture after
+		// picture is unpacked and kept, and this model is in view and waits its turn)
+		const bool room = g_texture_sent_bytes == 0 || g_texture_sent_bytes + bytes <= kTextureUploadBytes;
+		std::unique_ptr<n3d::TextureMips> mips;
+		const int got = texture_ready(tex, room, mips);
+		if (got == 0)
+		{
+			waiting = true; // (it is not unpacked yet, or it is and goes in a picture after this one)
+			continue;
+		}
+		ID3D11ShaderResourceView *view = got > 0 ? texture_to_card(dev, *mips) : nullptr;
+		if (view == nullptr)
+			return plain(5, "texture_upload_failed", got > 0 ? "the graphics card did not take one of its textures" : "one of its textures could not be made ready for the graphics card (out of memory?)");
+		g.textures.put(tex->sha, view, bytes);
+		g_texture_sent_bytes += size_t(bytes);
+		mp.srv[i] = view;
+		mp.took.push_back(tex->sha);
+	}
+	if (!waiting)
+	{
+		mp.state = 1;
+		mp.wait.over();
+		mp.late = false;
+		return true;
+	}
+	// It waits - and not for ever without a word: after kTextureLateMs in view it is drawn in its plain
+	// colours until its textures are there (as a model is whose textures are sent anew after the mods
+	// were read again), and the health lines say that a model waits that long.
+	if (!mp.late && mp.wait.waits(g_frame, int64_t(GetTickCount64())))
+	{
+		mp.late = true;
+		static int said = 0;
+		if (said++ < 6)
+			logf("vehicle models: %s/%s has waited %d seconds for its textures: drawn in its plain colours until they are on the card", vm.mod.empty() ? "game" : vm.mod.c_str(), vm.unit.c_str(), int(n3d::kTextureLateMs / 1000));
+		health_gpu_issue(6, "gpu", "textures_late", &vm, "its textures were not ready for the graphics card after " + std::to_string(n3d::kTextureLateMs / 1000) + " seconds in view; the model is drawn in its plain colours until they are");
+	}
+	return mp.late;
+}
+
+extern std::vector<FollowedCar> g_followed;
+extern n3d::UnitBook g_units_book;
+// The lists changed: each car keeps its unit by the unit's name (`units_now`: per unit of the lists
+// as they were, its number now, -1 if it is gone).
+void stock_renumber_cars(const std::vector<int32_t> &units_now)
+{
+	const auto now = [&units_now](int32_t u) { return u >= 0 && size_t(u) < units_now.size() ? units_now[size_t(u)] : -1; };
+	for (FollowedCar &f : g_followed)
+	{
+		if (f.unit < 0)
+			continue;
+		f.unit = now(f.unit);
+		if (f.unit < 0)
+		{
+			// (its unit is gone: it is told anew, as a car first seen)
+			f.unit_src = n3d::unit_from::none;
+			f.bind_train = 0;
+			f.bind_index = 0xFFFF;
+		}
+	}
+	for (n3d::Car &c : g_cars)
+		if (c.unit >= 0)
+			c.unit = now(c.unit);
+	for (n3d::Car &c : g_cars_built)
+		if (c.unit >= 0)
+			c.unit = now(c.unit);
+}
+
+// N3D_TEST_MODEL, of the table of models as it is now (asked of the table it is in: no index is trusted
+// across the hand-over).
+void take_test_model(const StockMade &made)
+{
+	const auto there = [](int32_t m) { return m >= 0 && size_t(m) < g_vmodels.size() ? m : -1; };
+	g_test_model = there(made.test_model);
+	g_test_tour.clear();
+	if (made.test_tour.size() > 1)
+		for (const int32_t m : made.test_tour)
+			g_test_tour.push_back(there(m));
+}
+
+// What a later read made takes the place of what is in use: between two pictures, when no draw names
+// a model's buffers. The lists: if they came out as they were, every unit keeps its number and all
+// that was told of the cars stays. If not, a unit's number is its place in the new lists: what was
+// verified of the game's unit hashes is kept by the units' names (UnitBook::restock), a car followed
+// keeps its unit by its name, and what was learnt from the lists as they were - the session's hashes,
+// which unit a picture is - is learnt again. The models: one made from the same files as before is the
+// same model, and what the card holds of it moves to its new place in the table; what the card holds
+// of the others is let go, and the room that leaves is there for the models to come (send_model).
+void stock_swap(StockMade &made)
+{
+	LARGE_INTEGER t0, t1;
+	QueryPerformanceCounter(&t0);
+	if (made.failed)
+	{
+		logf("mods: read again (read %d) because %s, but that could not be done (out of memory?): what was read before stays in use", made.gen, made.changed.text().c_str());
+		StockIssue i;
+		i.code = "reload_failed";
+		i.detail = "the mods could not be read again (out of memory?): what was read before stays in use";
+		made.issues.push_back(i);
+		health_stock(made, "failed");
+		return;
+	}
+	int hashes_kept = -1;
+	if (!made.stock_same)
+	{
+		hashes_kept = g_units_book.restock(g_stock, made.stock, made.units_now);
+		stock_renumber_cars(made.units_now);
+		std::swap(g_stock, made.stock); // (the lists as they were go back to the reader, which lets go of them)
+		g_stock_files = made.files;
+		// which unit a picture is was learnt from the units as they were numbered
+		g_car_pictures.clear();
+		g_car_picture_guesses.clear();
+		g_pic_votes.clear();
+		g_pic_shared.clear();
+		g_pics_learnt = 0;
+		for (const std::string &line : made.said_lists)
+			logf("%s", line.c_str());
+	}
+	// the models: what the card holds of those that stay, to their new places
+	const n3d::CarryPlan plan = n3d::plan_carry(g_vmodels, made.models);
+	const uint64_t card_before = g.model_card_bytes;
+	int on_card_before = g.models_on_card;
+	int textures_freed = 0;
+	textures_forget_asked(); // (what was being unpacked for the models as they were: those that stay ask again)
+	if (g.model_bufs_made)
+	{
+		n3d::carry_levels(plan, g.model_bufs, g.model_sent,
+			[](Gfx::ModelBuffers &mb) { safe_release(mb.vb); safe_release(mb.ib); safe_release(mb.tb); mb = Gfx::ModelBuffers(); },
+			[](const Gfx::ModelBuffers &mb) { return mb.vb != nullptr && mb.ib != nullptr && mb.count > 0; });
+		// Their textures: a model that stays keeps those it holds on the card, one that is gone gives its
+		// own back, and what no model holds any more, nor any model of the new table names, is let go: a
+		// texture of models that stay - or of one made anew from other files, if that file is the same -
+		// is not sent a second time, and one exported again and again leaves only its latest there. A
+		// model that was drawn in its plain colours for the card's sake is tried again, as a model that
+		// could not be sent is.
+		n3d::carry_models(plan, g.model_textures, [](Gfx::ModelTextures &mt) { model_textures_back(mt); });
+		std::unordered_set<std::string> named;
+		for (const n3d::ModelPtr &vm : made.models)
+			for (const n3d::TexturePtr &t : vm->textures)
+				named.insert(t->sha);
+		textures_freed = int(g.textures.sweep([&named](const std::string &sha) { return named.count(sha) != 0; }, [](ID3D11ShaderResourceView *v) { if (v != nullptr) v->Release(); }));
+		for (Gfx::ModelTextures &mt : g.model_textures)
+		{
+			if (mt.state == 2)
+				mt.state = 0;
+			// (and one that waited waits anew: its textures are asked for again from now)
+			mt.late = false;
+			mt.wait.over();
+		}
+		g.model_card_bytes = 0;
+		g.models_on_card = 0;
+		for (size_t m = 0; m * 3 + 2 < g.model_bufs.size(); ++m)
+		{
+			uint64_t bytes = 0;
+			for (size_t l = 0; l < 3; ++l)
+				bytes += g.model_bufs[m * 3 + l].bytes;
+			g.model_card_bytes += bytes;
+			g.models_on_card += bytes > 0 ? 1 : 0;
+		}
+	}
+	g.models_said = -1; // (the log is told anew how many models the card holds, once those wanted now are sent)
+	// (the last picture's draws name the table's places as they were; so do its cars)
+	g_model_draws.clear();
+	g_model_inst.clear();
+	g_car_placed.clear();
+	for (n3d::Car &c : g_cars)
+		c.model = -1;
+	g_vmodels.swap(made.models); // (the table as it was goes back to the reader too)
+	g_unit_model = made.unit_model.size() == g_stock.units.size() ? std::move(made.unit_model) : std::vector<int32_t>(g_stock.units.size(), -1);
+	g_vmodels_summary = made.summary;
+	take_test_model(made);
+	for (int32_t &m : g_unit_model)
+		if (m >= 0 && size_t(m) >= g_vmodels.size())
+			m = -1;
+	g_stock_gen = made.gen;
+	for (const std::string &line : made.said_packs)
+		logf("%s", line.c_str());
+	QueryPerformanceCounter(&t1);
+	const double swap_ms = double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(g_qpc_freq.QuadPart);
+	const int models_new = int(g_vmodels.size() - plan.kept);
+	char lists[160];
+	if (made.stock_same)
+		snprintf(lists, sizeof(lists), "the lists as they were");
+	else
+		snprintf(lists, sizeof(lists), "the lists changed (%zu units now, %d verified unit hashes kept)", g_stock.units.size(), hashes_kept);
+	logf("mods: read again (read %d) in %.0f ms because %s: %s; %d packs read, %d taken as they were; models: %zu the same, %d new or changed, %zu gone; of them on the card %d stay (%.1f MB), %d were let go (%.1f MB); of their textures %zu stay there (%.1f MB), %d were let go; taken over between two pictures in %.2f ms",
+		made.gen, made.ms, made.changed.text().c_str(), lists, made.packs_read, made.packs_as_were, plan.kept, models_new, plan.gone,
+		g.models_on_card, double(g.model_card_bytes) / 1048576.0, on_card_before - g.models_on_card, double(card_before - g.model_card_bytes) / 1048576.0,
+		g.textures.held.size(), double(g.textures.bytes) / 1048576.0, textures_freed, swap_ms);
+	health(n3d::HealthLine("reload").num("gen", made.gen).num("ms", (long long)std::llround(made.ms)).tenths("swap_ms", swap_ms)
+		.num("mods_added", (long long)made.changed.added.size()).num("mods_removed", (long long)made.changed.removed.size())
+		.num("lists_changed", (long long)made.changed.lists.size()).num("packs_changed", (long long)made.changed.packs.size()).num("other_changed", made.changed.other || made.changed.doubles ? 1 : 0)
+		.num("stock_changed", made.stock_same ? 0 : 1).num("packs_read", made.packs_read).num("packs_kept", made.packs_as_were)
+		.num("models_kept", (long long)plan.kept).num("models_new", models_new).num("models_gone", (long long)plan.gone)
+		.num("card_kept", g.models_on_card).num("card_freed", on_card_before - g.models_on_card)
+		.num("tex_kept", (long long)g.textures.held.size()).num("tex_freed", textures_freed));
+	health_stock(made, "ready");
+}
+
+// What the reader has made since is taken over (render thread): the lists and the packs of the first
+// read as each is made; a later read's (`between_pictures`: only there) all at once.
+void stock_take(bool between_pictures)
+{
+	const int begun = g_stock_begun.load(std::memory_order_acquire);
+	if (begun > g_stock_reading_said)
+	{
+		g_stock_reading_said = begun;
+		health(n3d::HealthLine("stock").word("state", "reading").num("gen", begun).num("in_use", g_stock_gen).num("watch", g_stock_watched ? 1 : 0));
+		g_stock_off_said = false;
+	}
+	const int stage = g_stock_stage.load(std::memory_order_acquire);
+	if (!g_stock_read && (stage == 2 || stage == 3))
 	{
 		g_stock = std::move(g_stock_made.stock);
 		g_stock_files = g_stock_made.files;
@@ -7241,26 +7964,60 @@ bool stock_ready()
 			logf("%s", line.c_str());
 		g_stock_read = true;
 	}
-	if (g_stock_read && !g_models_read && stage >= 3)
+	if (g_stock_read && !g_models_read && stage == 3)
 	{
-		g_vmodels = std::move(g_stock_made.models);
-		if (g_stock_made.unit_model.size() == g_stock.units.size())
-			g_unit_model = std::move(g_stock_made.unit_model);
-		g_vmodels_summary = g_stock_made.summary;
-		// (asked of the library it is now in: no index is trusted across the hand-over)
-		g_test_model = g_stock_made.test_model >= 0 && size_t(g_stock_made.test_model) < g_vmodels.models.size() ? g_stock_made.test_model : -1;
+		StockMade &made = g_stock_made;
+		g_vmodels = std::move(made.models);
+		if (made.unit_model.size() == g_stock.units.size())
+			g_unit_model = std::move(made.unit_model);
+		g_vmodels_summary = made.summary;
+		take_test_model(made);
 		for (int32_t &m : g_unit_model)
-			if (m >= 0 && size_t(m) >= g_vmodels.models.size())
+			if (m >= 0 && size_t(m) >= g_vmodels.size())
 				m = -1;
-		for (const std::string &line : g_stock_made.said_packs)
+		for (const std::string &line : made.said_packs)
 			logf("%s", line.c_str());
 		g_models_read = true;
-		if (g_stock_thread != nullptr)
-		{
-			CloseHandle(g_stock_thread);
-			g_stock_thread = nullptr;
-		}
+		g_stock_gen = made.gen > 0 ? made.gen : 1;
+		made.gen = g_stock_gen;
+		logf("mods: read (read %d) in %.0f ms: %d lists, %d packs%s", made.gen, made.ms, made.files, made.manifests,
+			g_stock_watched ? "; their files are watched from now on, and read again when they change (reload_mods=0 in nimby3d.ini: not)" : "; read this once (they are not watched)");
+		health_stock(made, made.failed ? "failed" : "ready");
+		// (from here on the reader may make the next: stock_watch; one that read this once is done with it)
+		if (g_stock_watched)
+			g_stock_stage.store(4, std::memory_order_release);
+		else
+			g_stock_made = StockMade();
 	}
+	if (stage == 5 && between_pictures)
+	{
+		stock_swap(g_stock_made);
+		g_stock_stage.store(4, std::memory_order_release);
+	}
+}
+
+// Whether the lists are read: the trains can be told apart. The first call sets the reader to work;
+// each call takes over what it has made since (the lists, then the packs).
+bool stock_ready()
+{
+	if (g_stock_read && g_models_read)
+		return true;
+	if (g_stock_stage.load(std::memory_order_acquire) == 0)
+	{
+		g_stock_stage.store(1, std::memory_order_release);
+		g_stock_begun.store(1, std::memory_order_release);
+		g_stock_watched = g_reload_mods;
+		static int watch_it = 1;
+		const HANDLE thread = CreateThread(nullptr, 0, &stock_worker, g_stock_watched ? &watch_it : nullptr, 0, nullptr);
+		if (thread == nullptr)
+			g_stock_watched = false;
+		stock_take(false); // (the health lines are told it has begun)
+		if (thread != nullptr)
+			CloseHandle(thread);
+		else
+			stock_worker(nullptr); // (no thread to be had: here and now, once, as it used to be)
+	}
+	stock_take(false);
 	return g_stock_read;
 }
 
@@ -7278,23 +8035,24 @@ int g_model_sent_count = 0;
 void make_model_buffers()
 {
 	g.model_bufs_made = true;
-	g.model_bufs.assign(g_vmodels.models.size() * 3, Gfx::ModelBuffers());
-	g.model_sent.assign(g_vmodels.models.size(), 0);
+	g.model_bufs.assign(g_vmodels.size() * 3, Gfx::ModelBuffers());
+	g.model_sent.assign(g_vmodels.size(), 0);
+	g.model_textures.assign(g_vmodels.size(), Gfx::ModelTextures()); // (no texture is on the card yet either: g.textures is empty)
 	g.model_card_bytes = 0;
 	g.models_on_card = 0;
 }
 
 // Model m to the card, if it is not there and this picture still has room. One that cannot be sent (the
 // card will not have it, or all the models' room on it is taken) is not tried again every picture: its
-// cars keep the generic model.
+// cars keep the generic model. (It is tried again when the mods are read again: stock_swap.)
 void send_model(ID3D11Device *dev, size_t m)
 {
-	if (m >= g.model_sent.size() || m >= g_vmodels.models.size() || g.model_sent[m] != 0)
+	if (m >= g.model_sent.size() || m >= g_vmodels.size() || g.model_sent[m] != 0)
 		return;
-	const n3d::VehicleModel &vm = g_vmodels.models[m];
+	const n3d::VehicleModel &vm = (*g_vmodels[m]);
 	size_t bytes = 0;
 	for (int l = 0; l < vm.lod_count && l < 3; ++l)
-		bytes += vm.lods[l].verts.size() * sizeof(n3d::ModelVertex) + vm.lods[l].idx.size() * sizeof(uint32_t);
+		bytes += vm.lods[l].verts.size() * sizeof(n3d::ModelVertex) + vm.lods[l].idx.size() * sizeof(uint32_t) + vm.lods[l].tex.size() * sizeof(n3d::ModelTexVertex);
 	if (g_model_sent_bytes > 0 && g_model_sent_bytes + bytes > kModelUploadBytes)
 		return; // (in a picture after this one)
 	g.model_sent[m] = 1;
@@ -7303,8 +8061,10 @@ void send_model(ID3D11Device *dev, size_t m)
 		static int said_full = 0;
 		if (said_full++ < 3)
 			logf("vehicle models: %s/%s is not sent to the card: the models on it take %.0f MB, as much as they may", vm.mod.empty() ? "game" : vm.mod.c_str(), vm.unit.c_str(), double(g.model_card_bytes) / 1048576.0);
+		health_gpu_issue(0, "gpu", "card_full", &vm, "not sent to the card: the models on it take as much as they may (" + std::to_string(kModelCardBytes >> 20) + " MB); its cars keep the generic model");
 		return;
 	}
+	bool held = false;
 	for (int l = 0; l < vm.lod_count && l < 3; ++l)
 	{
 		const n3d::ModelLod &lod = vm.lods[l];
@@ -7313,18 +8073,38 @@ void send_model(ID3D11Device *dev, size_t m)
 		vd.ByteWidth = UINT(lod.verts.size() * sizeof(n3d::ModelVertex)); vd.Usage = D3D11_USAGE_IMMUTABLE; vd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
 		id.ByteWidth = UINT(lod.idx.size() * sizeof(uint32_t)); id.Usage = D3D11_USAGE_IMMUTABLE; id.BindFlags = D3D11_BIND_INDEX_BUFFER;
 		D3D11_SUBRESOURCE_DATA vi = { lod.verts.data(), 0, 0 }, ii = { lod.idx.data(), 0, 0 };
-		if (lod.verts.empty() || lod.idx.empty() || FAILED(dev->CreateBuffer(&vd, &vi, &mb.vb)) || FAILED(dev->CreateBuffer(&id, &ii, &mb.ib)))
+		if (lod.verts.empty() || lod.idx.empty())
+			continue;
+		if (FAILED(dev->CreateBuffer(&vd, &vi, &mb.vb)) || FAILED(dev->CreateBuffer(&id, &ii, &mb.ib)))
 		{
 			safe_release(mb.vb); safe_release(mb.ib);
+			health_gpu_issue(1, "gpu", "upload_failed", &vm, "the card did not take a level of detail of it: its cars are drawn with the levels the card has, or keep the generic model");
 			continue;
 		}
 		mb.opaque = lod.opaque;
 		mb.count = uint32_t(lod.idx.size());
-		g.model_card_bytes += vd.ByteWidth + id.ByteWidth;
+		mb.bytes = vd.ByteWidth + id.ByteWidth;
+		// a level with textures: where each vertex is on its material's (without this buffer the level is
+		// drawn in its plain colours, which the other two hold)
+		if (!lod.tex.empty() && lod.tex.size() == lod.verts.size() && !lod.ranges.empty())
+		{
+			D3D11_BUFFER_DESC td = {};
+			td.ByteWidth = UINT(lod.tex.size() * sizeof(n3d::ModelTexVertex)); td.Usage = D3D11_USAGE_IMMUTABLE; td.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+			D3D11_SUBRESOURCE_DATA ti = { lod.tex.data(), 0, 0 };
+			if (SUCCEEDED(dev->CreateBuffer(&td, &ti, &mb.tb)))
+				mb.bytes += td.ByteWidth;
+			else
+			{
+				mb.tb = nullptr;
+				health_gpu_issue(5, "gpu", "texture_upload_failed", &vm, "the graphics card did not take where its textures lie on a level of detail; that level is drawn in its plain colours");
+			}
+		}
+		g.model_card_bytes += mb.bytes;
+		held = true;
 	}
 	g_model_sent_bytes += bytes;
 	++g_model_sent_count;
-	++g.models_on_card;
+	g.models_on_card += held ? 1 : 0;
 }
 
 struct DoorEvent { float x, y; }; // a car whose doors began to open, camera-relative Mercator metres
@@ -9662,6 +10442,8 @@ bool render_3d(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture2D *tex
 	// game drew none - drew the last picture's again, where they had stood)
 	g_model_inst.clear(); g_model_draws.clear();
 	g_model_sent_bytes = 0; g_model_sent_count = 0;
+	g_texture_sent_bytes = 0;
+	textures_begin_picture();
 	uint32_t car_solid = 0;
 	bool cars_ready = false;
 	// things are as much larger than life as the track is drawn at this zoom
@@ -9694,7 +10476,7 @@ bool render_3d(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture2D *tex
 		// and the model its mod brings for it, if any
 		// (the lists are read: stock_ready, above. The models follow when the packs are read, and each goes
 		// to the card when a car is first to be drawn with it: send_model, below)
-		if (g.vs_model != nullptr && !g.model_bufs_made && !g_vmodels.models.empty())
+		if (g.vs_model != nullptr && !g.model_bufs_made && !g_vmodels.empty())
 			make_model_buffers();
 		if (g_car_pictures.size() > 4096)
 			g_car_pictures.clear();
@@ -9708,18 +10490,32 @@ bool render_3d(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture2D *tex
 		keep_units(cam, lat_scale);
 		g_cars_known = g_cars_modelled = 0;
 		const bool own_models = g_vehicle_models && g.model_bufs_made && g.vs_model != nullptr && g.vb_model_inst != nullptr;
+		// (N3D_TEST_MODEL: the one model every car is drawn with; of several, the one whose turn it is)
+		int32_t test_model = g_test_model;
+		if (own_models && !g_test_tour.empty())
+		{
+			static uint64_t each = 0;
+			double said = 0;
+			if (each == 0)
+				each = env_number(L"N3D_TEST_MODEL_PICTURES", said) && said >= 1 ? uint64_t(said) : 60;
+			test_model = g_test_tour[size_t(std::min<uint64_t>(g_test_tour_pictures++ / each, g_test_tour.size() - 1))];
+		}
 		for (n3d::Car &c : g_cars)
 		{
 			g_cars_known += c.unit >= 0 ? 1 : 0;
 			c.model = -1;
-			const int32_t m = !own_models ? -1 : (g_test_model >= 0 ? g_test_model : (c.unit >= 0 && size_t(c.unit) < g_unit_model.size() ? g_unit_model[size_t(c.unit)] : -1));
-			if (m >= 0 && size_t(m) < g_vmodels.models.size() && size_t(m) * 3 + 2 < g.model_bufs.size())
+			const int32_t m = !own_models ? -1 : (test_model >= 0 ? test_model : (c.unit >= 0 && size_t(c.unit) < g_unit_model.size() ? g_unit_model[size_t(c.unit)] : -1));
+			if (m >= 0 && size_t(m) < g_vmodels.size() && size_t(m) * 3 + 2 < g.model_bufs.size())
 			{
 				// (only if the card holds a level it can be drawn with; a model no car was drawn with yet is
-				// sent now, if this picture has room for it: until it is, the car keeps the generic one)
-				send_model(dev, size_t(m));
+				// sent now, if this picture has room for it: until it is, the car keeps the generic one. A
+				// model with textures is sent when those are on the card, so that it is not seen without them
+				// first; one that is there already - the mods were read again, and its textures are sent anew -
+				// is drawn in its plain colours meanwhile, and so is one that has waited long for them)
+				if (settle_model_textures(dev, size_t(m)) || g.model_sent[size_t(m)] != 0)
+					send_model(dev, size_t(m));
 				bool resident = false;
-				for (int l = 0; l < g_vmodels.models[size_t(m)].lod_count && l < 3; ++l)
+				for (int l = 0; l < (*g_vmodels[size_t(m)]).lod_count && l < 3; ++l)
 				{
 					const auto &mb = g.model_bufs[size_t(m) * 3 + size_t(l)];
 					resident = resident || (mb.vb != nullptr && mb.ib != nullptr && mb.count > 0);
@@ -9741,7 +10537,7 @@ bool render_3d(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture2D *tex
 		{
 			// (once the models wanted so far are all sent, not a line for each)
 			g.models_said = g.models_on_card;
-			logf("vehicle models: %d of %zu models on the card (%.1f MB): each is sent when a car is first drawn with it", g.models_on_card, g_vmodels.models.size(), double(g.model_card_bytes) / 1048576.0);
+			logf("vehicle models: %d of %zu models on the card (%.1f MB): each is sent when a car is first drawn with it", g.models_on_card, g_vmodels.size(), double(g.model_card_bytes) / 1048576.0);
 		}
 		// for the log: the units on screen, most first, and the lengths of the cars no unit was found for
 		if (g_frame % 30 == 0)
@@ -9848,12 +10644,12 @@ bool render_3d(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture2D *tex
 			{
 				if (c.model < 0)
 					continue;
-				if (size_t(c.model) >= g_vmodels.models.size())
+				if (size_t(c.model) >= g_vmodels.size())
 				{
 					c.model = -1; // (never: no car is given a model the library has not)
 					continue;
 				}
-				const n3d::VehicleModel &vm = g_vmodels.models[size_t(c.model)];
+				const n3d::VehicleModel &vm = (*g_vmodels[size_t(c.model)]);
 				const unsigned resident = levels_on_card(c.model, vm);
 				if (vm.length_m <= 0 || resident == 0 || c.ax * c.ax + c.ay * c.ay < 1e-6f)
 				{
@@ -9868,6 +10664,8 @@ bool render_3d(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture2D *tex
 				}
 			}
 			static unsigned said_heavy = 0;
+			if (turned_away > 0)
+				health_gpu_issue(2, "limit", "limit_frame_triangles", nullptr, "cars keep the generic model: the models in view have more triangles than a picture may draw (" + std::to_string(n3d::kModelFrameTriangles) + ")", turned_away);
 			if (turned_away > 0 && (++said_heavy <= 3 || said_heavy % 600 == 0))
 				logf("vehicle models: %d cars keep the generic model: the models in view have more triangles than a picture may draw (%llu)", turned_away, (unsigned long long)n3d::kModelFrameTriangles);
 		}
@@ -9888,14 +10686,14 @@ bool render_3d(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture2D *tex
 			// had room for that above, with the cars not placed), and has the level asked for while there is room
 			n3d::ModelBudget budget;
 			for (const n3d::CarPlacement &pl : g_car_placed)
-				if (pl.car < g_cars.size() && g_cars[pl.car].model >= 0 && size_t(g_cars[pl.car].model) < g_vmodels.models.size())
-					budget.admit(g_vmodels.models[size_t(g_cars[pl.car].model)], levels_on_card(g_cars[pl.car].model, g_vmodels.models[size_t(g_cars[pl.car].model)]));
+				if (pl.car < g_cars.size() && g_cars[pl.car].model >= 0 && size_t(g_cars[pl.car].model) < g_vmodels.size())
+					budget.admit((*g_vmodels[size_t(g_cars[pl.car].model)]), levels_on_card(g_cars[pl.car].model, (*g_vmodels[size_t(g_cars[pl.car].model)])));
 			for (const n3d::CarPlacement &pl : g_car_placed)
 			{
-				if (pl.car >= g_cars.size() || g_cars[pl.car].model < 0 || size_t(g_cars[pl.car].model) >= g_vmodels.models.size())
+				if (pl.car >= g_cars.size() || g_cars[pl.car].model < 0 || size_t(g_cars[pl.car].model) >= g_vmodels.size())
 					continue;
 				const n3d::Car &c = g_cars[pl.car];
-				const n3d::VehicleModel &vm = g_vmodels.models[size_t(c.model)];
+				const n3d::VehicleModel &vm = (*g_vmodels[size_t(c.model)]);
 				const float la = std::sqrt(c.ax * c.ax + c.ay * c.ay);
 				if (la < 1e-3f || vm.length_m <= 0)
 					continue;
@@ -10662,7 +11460,26 @@ bool render_3d(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture2D *tex
 			ctx->OMSetDepthStencilState(glass ? g.dss_test : g.dss_on, 0);
 			ctx->PSSetShader(glass ? g.ps_model_glass : g.ps_car, nullptr, 0);
 		}
-		const UINT strides[2] = { sizeof(n3d::ModelVertex), sizeof(n3d::ModelInstance) }, offsets[2] = { 0, 0 };
+		const UINT strides[3] = { sizeof(n3d::ModelVertex), sizeof(n3d::ModelInstance), sizeof(n3d::ModelTexVertex) }, offsets[3] = { 0, 0, 0 };
+		// A level whose model has its textures on the card is drawn run by run (ModelLod::ranges): the
+		// triangles of each texture with that texture and the way it is laid on, those of no texture in
+		// their material's colour as ever - but all of the level through the one vertex shader, so that
+		// its surfaces meet to the last bit. Not for the shadows nor for a shader pack's capture
+		// (`shadow`): there the models are their shapes and their plain colours.
+		bool with_uv = false, with_texture = false, any_painted = false;
+		const auto shaders = [&](bool uv, bool texture) {
+			if (uv != with_uv)
+			{
+				with_uv = uv;
+				ctx->IASetInputLayout(uv ? g.il_model_tex : g.il_model);
+				ctx->VSSetShader(uv ? g.vs_model_tex : g.vs_model, nullptr, 0);
+			}
+			if (texture != with_texture)
+			{
+				with_texture = texture;
+				ctx->PSSetShader(texture ? (glass ? g.ps_model_glass_tex : g.ps_car_tex) : (glass ? g.ps_model_glass : g.ps_car), nullptr, 0);
+			}
+		};
 		for (const ModelDraw &d : g_model_draws)
 		{
 			if (d.buffers >= g.model_bufs.size())
@@ -10671,11 +11488,41 @@ bool render_3d(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture2D *tex
 			const UINT n = glass ? mb.count - mb.opaque : mb.opaque, first = glass ? mb.opaque : 0;
 			if (n == 0 || mb.vb == nullptr || mb.ib == nullptr || mb.opaque > mb.count)
 				continue;
-			ID3D11Buffer *vbs[2] = { mb.vb, g.vb_model_inst };
-			ctx->IASetVertexBuffers(0, 2, vbs, strides, offsets);
+			const size_t model = d.buffers / 3;
+			const Gfx::ModelTextures *held = !shadow && mb.tb != nullptr && model < g.model_textures.size() && g.model_textures[model].state == 1 ? &g.model_textures[model] : nullptr;
+			const n3d::ModelLod *lod = held != nullptr && model < g_vmodels.size() ? &(*g_vmodels[model]).lods[d.buffers % 3] : nullptr;
+			ID3D11Buffer *vbs[3] = { mb.vb, g.vb_model_inst, mb.tb };
+			ctx->IASetVertexBuffers(0, lod != nullptr ? 3 : 2, vbs, strides, offsets);
 			ctx->IASetIndexBuffer(mb.ib, DXGI_FORMAT_R32_UINT, 0);
-			ctx->DrawIndexedInstanced(n, d.count, first, 0, d.first);
-			cap_drawn(uint64_t(n) * d.count);
+			if (lod == nullptr || lod->ranges.empty())
+			{
+				if (!shadow)
+					shaders(false, false);
+				ctx->DrawIndexedInstanced(n, d.count, first, 0, d.first);
+				cap_drawn(uint64_t(n) * d.count);
+				continue;
+			}
+			for (const n3d::ModelRange &r : lod->ranges)
+			{
+				// (the opaque runs come first, up to mb.opaque, then the glass)
+				if (r.count == 0 || (r.first >= mb.opaque) != glass || uint64_t(r.first) + r.count > (glass ? mb.count : mb.opaque))
+					continue;
+				ID3D11ShaderResourceView *view = r.texture >= 0 && size_t(r.texture) < held->srv.size() ? held->srv[size_t(r.texture)] : nullptr;
+				shaders(true, view != nullptr);
+				if (view != nullptr)
+				{
+					ctx->PSSetShaderResources(35, 1, &view);
+					ctx->PSSetSamplers(6, 1, &g.sampler_model[std::min<unsigned>(r.wrap_s, 2) * 3 + std::min<unsigned>(r.wrap_t, 2)]);
+					any_painted = true;
+				}
+				ctx->DrawIndexedInstanced(r.count, d.count, r.first, 0, d.first);
+				cap_drawn(uint64_t(r.count) * d.count);
+			}
+		}
+		if (any_painted)
+		{
+			ID3D11ShaderResourceView *none = nullptr;
+			ctx->PSSetShaderResources(35, 1, &none);
 		}
 	};
 	// train cars, signals and signs
@@ -11781,7 +12628,7 @@ bool render_3d(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture2D *tex
 				snap.has_focus = true;
 			}
 			const double up_mc[3] = { view.up.x, view.up.z, -view.up.y };
-			const bool ok = g_pack->frame(snap, up_mc, ranges, dark > 0.3 ? float(tc.p[2] * dark) : 0.f, err);
+			const bool ok = g_pack->frame(snap, up_mc, ranges, dark > 0.3 ? float(tc.p[2] * dark) : 0.f, err, &g_board_pack, g_board_revision);
 			for (const std::string &n : g_pack->notes)
 				logf("shader pack: %s", n.c_str());
 			g_pack->notes.clear();
@@ -15217,6 +16064,73 @@ void panel_frame(reshade::api::swapchain *swapchain)
 	bb->Release();
 }
 
+// The health lines of what is on the screen (health.h): each written when what it says has changed.
+// `drawn_3d`: the picture being presented was drawn in 3D; `t`: now, seconds.
+void health_frame(bool drawn_3d, double t)
+{
+	// the 3D view, open or closed (closed once no picture was drawn in 3D for a second: the game does
+	// not draw its map in every one)
+	static bool open = false;
+	static int opened = 0;
+	static double drawn_at = -1e9;
+	if (drawn_3d)
+		drawn_at = t;
+	const bool is_open = drawn_3d || (open && t - drawn_at < 1.0);
+	if (is_open != open)
+	{
+		open = is_open;
+		opened += open ? 1 : 0;
+		health(n3d::HealthLine("view").word("state", open ? "open" : "closed").num("opened", opened));
+	}
+	// the trains switched off (trains=0): nothing of the mods is used, whatever was read
+	if (!g_train_models)
+	{
+		if (!g_stock_off_said)
+		{
+			g_stock_off_said = true;
+			health(n3d::HealthLine("stock").word("state", "off").num("gen", g_stock_gen).num("in_use", g_stock_gen).num("watch", g_stock_watched ? 1 : 0));
+		}
+	}
+	else if (g_stock_off_said)
+	{
+		g_stock_off_said = false;
+		if (!g_stock_health.empty())
+			logf("%s", g_stock_health.c_str()); // (switched back on: what was read holds again)
+	}
+	// whether vehicles' own models are drawn at all: the card can, and the setting is on
+	static int gfx_said = -1;
+	const int gfx = g_gfx_own_models < 0 ? -1 : (g_gfx_own_models == 0 ? 0 : (g_vehicle_models ? 2 : 1));
+	if (gfx >= 0 && gfx != gfx_said)
+	{
+		gfx_said = gfx;
+		health(n3d::HealthLine("gfx").num("own_models", gfx == 2 ? 1 : 0).word("why", gfx == 2 ? "ok" : (gfx == 1 ? "setting" : "card")));
+	}
+	// the cars of the last picture drawn in 3D: no more often than every ten seconds (the replay host
+	// runs for a few: every second there)
+	static double draw_said_at = -1e9;
+	static long long draw_said[9] = { -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+	if (drawn_3d && g_train_models && g_stock_read && t - draw_said_at >= (g_forced ? 1.0 : 10.0))
+	{
+		long long unassigned = 0;
+		for (const n3d::Car &c : g_cars_built)
+			unassigned += c.unit < 0 ? 1 : 0;
+		const long long cars = g_cars_drawn, own = (long long)g_model_inst.size();
+		// (and of the models on the card: those whose textures are there too, how many textures those are, what they take)
+		long long textured = 0;
+		for (const Gfx::ModelTextures &mt : g.model_textures)
+			textured += mt.state == 1 ? 1 : 0;
+		const long long now[9] = { cars, own, cars - own, unassigned, g.models_on_card, (long long)std::llround(double(g.model_card_bytes) / 104857.6),
+			textured, (long long)g.textures.held.size(), (long long)std::llround(double(g.textures.bytes) / 104857.6) };
+		if (memcmp(now, draw_said, sizeof(now)) != 0)
+		{
+			memcpy(draw_said, now, sizeof(now));
+			draw_said_at = t;
+			health(n3d::HealthLine("draw").num("cars", now[0]).num("own", now[1]).num("generic", now[2]).num("unassigned", now[3]).num("on_card", now[4])
+				.tenths("card_mb", double(g.model_card_bytes) / 1048576.0).num("textured", now[6]).num("tex", now[7]).tenths("tex_mb", double(g.textures.bytes) / 1048576.0));
+		}
+	}
+}
+
 void forget_queued();
 extern std::atomic<DWORD> g_render_tid;
 void on_present(reshade::api::command_queue *, reshade::api::swapchain *swapchain, const reshade::api::rect *, const reshade::api::rect *, uint32_t, const reshade::api::rect *)
@@ -15246,6 +16160,10 @@ void on_present(reshade::api::command_queue *, reshade::api::swapchain *swapchai
 
 	LARGE_INTEGER now;
 	QueryPerformanceCounter(&now);
+	health_frame(drawn_3d, double(now.QuadPart) / double(g_qpc_freq.QuadPart));
+	// what the mods' reader has made since the last picture (a later read's is taken only here, when
+	// nothing of this picture is still to be drawn: stock_swap)
+	stock_take(true);
 	double dt = double(now.QuadPart - g_qpc_last.QuadPart) / double(g_qpc_freq.QuadPart);
 	g_qpc_last = now;
 	if (dt < 0 || dt > 0.25)

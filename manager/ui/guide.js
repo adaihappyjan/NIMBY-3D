@@ -77,16 +77,16 @@ window.N3D_GUIDE = {
     ] },
     { id: "look", icon: "i-palette", title: "Appearance", body: [
       ["p", "The palette button at the top right picks a look for Nimby3D: **Classic**, **Lazy Afternoon**, **Sleepy** or **Night Shift**, each with its own colours and a picture of Nimby3D-chan, the mascot. Light or dark still switches with the button beside it."],
-      ["p", "**Replace picture…** puts a picture of your own into a look (PNG, WebP or JPG, up to 8 MB, a commissioned drawing for instance); **Restore default** takes it out again. The pictures of Nimby3D-chan that come with Nimby3D are AI-generated (OpenAI image generation)."],
+      ["p", "**Replace picture…** puts a picture of your own into a look (PNG, WebP or JPG, up to 8 MB, a commissioned drawing for instance); **Restore default** takes it out again."],
     ] },
     { id: "trains", icon: "i-train", title: "Train editor", requires: "train", body: [
-      ["p", "The **Train editor** page works on the 3D models of trains that Nimby3D draws for your train mods (from the Steam Workshop or your local mods folder). The page itself explains each step."],
+      ["p", "The **Train editor** page works on the 3D models of trains that Nimby3D draws for your train mods (from the Steam Workshop or your local mods folder). The page itself explains each step. You can export while the game runs: the add-on reads a changed mod again a few seconds later, without a restart."],
       ["goto", "train", "Open the Train editor"],
     ] },
     { id: "figure", icon: "i-user", title: "Your figure", body: [
-      ["p", "In third person you see yourself as a 3D figure: standing on platforms, walking, riding trains. Nimby3D uses a **VRM model** (.vrm) of your choice."],
+      ["p", "**Nimby3D-chan v2** is the default third-person figure. If you already chose a VRM or removed your figure, updating keeps that choice."],
       ["steps", [
-        "On the Home page, under **Player figure**, click **Choose VRM model…** and pick the file.",
+        "To change the figure, go to **Home → Player figure → Choose VRM model…**. To restore Nimby3D-chan, select **manager/payload/nimby3d_avatar.vrm** in the new folder.",
         "Start (or restart) the game. Press **Ctrl+F10** for first person, then **C** for third person.",
       ]],
       ["ok", "The model is copied only into your own game folder and is never uploaded or shared. Models belong to their authors: follow their terms of use. **Remove** takes it out of the game folder again."],
@@ -100,8 +100,12 @@ window.N3D_GUIDE = {
       ["h3", "The status square"],
       ["p", "A small square at the bottom left of the game window shows what the add-on is doing:"],
       ["swatches", [["#ef4444", "Red: finding where the view is on the map"], ["#22c55e", "Green: found the place"], ["#22d3ee", "Cyan: showing 3D"], ["#f59e0b", "Orange: 3D, but the place is not known"]]],
+      ["h3", "Check-up"],
+      ["p", "The **Check-up** card on the Home page reads what the add-on wrote in your last game and says it in plain words: which mods and 3D models it read, how many cars were drawn with their own model, and every file it refused, with the reason. **Copy report** gives a text you can paste into a bug report; it holds no folder paths and not your user name. The card needs an add-on of version 0.2.0 or newer in the game folder."],
       ["h3", "Logs"],
       ["p", "The **Add-on log** and **ReShade log** tabs in the Activity panel on the Home page show the last lines of `nimby3d_probe.log` and `ReShade.log` from the game folder. The folder button next to them opens the file in Explorer."],
+      ["h3", "Station signs without icons"],
+      ["p", "The name boards on the platforms show a station's own icon, or the icons of the lines that stop there (up to nine). This needs a save of NIMBY Rails 1.20 and icons that are PNG files. The icons are read when the save's data is refreshed: keep the icon mod installed, and after changing an icon in the game, save and click **Refresh save data**. Older saves, SVG icons and stations without an icon have the name alone."],
       ["h3", "Nothing changes in the game?"],
       ["bullets", [
         "Check that the Home page says **Enabled**. After Disable, click **Enable**.",
@@ -181,17 +185,17 @@ window.N3D_GUIDE = {
       ["goto", "settings", "打开“插件设置”页"],
     ] },
     { id: "look", icon: "i-palette", title: "外观", body: [
-      ["p", "右上角的调色板按钮可以给 Nimby3D 选外观：**经典**、**午后**、**困困** 或 **夜班**，各有自己的配色和吉祥物 Nimby3D酱的立绘。浅色 / 深色仍然用旁边的按钮切换。"],
-      ["p", "**换图…** 可以给一套外观换上你自己的图（PNG、WebP 或 JPG，最大 8 MB，比如约稿的立绘）；**恢复默认图** 再换回来。Nimby3D 自带的 Nimby3D酱 立绘是 AI 生成的（OpenAI 图像生成）。"],
+      ["p", "右上角的调色板按钮可以给 Nimby3D 选外观：**经典**、**午后**、**困困** 或 **夜班**，各有自己的配色和吉祥物 NIMBY3D 娘的立绘。浅色 / 深色仍然用旁边的按钮切换。"],
+      ["p", "**换图…** 可以给一套外观换上你自己的图（PNG、WebP 或 JPG，最大 8 MB，比如约稿的立绘）；**恢复默认图** 再换回来。"],
     ] },
     { id: "trains", icon: "i-train", title: "列车编辑器", requires: "train", body: [
-      ["p", "**列车编辑器** 页用来处理 Nimby3D 为你的列车模组（Steam 创意工坊或本地模组文件夹里的）画的列车 3D 模型。页面里会说明每一步。"],
+      ["p", "**列车编辑器** 页用来处理 Nimby3D 为你的列车模组（Steam 创意工坊或本地模组文件夹里的）画的列车 3D 模型。页面里会说明每一步。游戏开着也可以导出：模组变了，插件几秒后就重新读取，不用重启游戏。"],
       ["goto", "train", "打开列车编辑器"],
     ] },
     { id: "figure", icon: "i-user", title: "你的人物", body: [
-      ["p", "第三人称时你能看到自己的 3D 人物：站在站台上、走路、乘车。Nimby3D 使用你选择的 **VRM 模型**（.vrm）。"],
+      ["p", "第三人称默认使用 **NIMBY3D 娘 v2**。如果你已选择自己的 VRM 或移除了人物，更新会保留你的选择。"],
       ["steps", [
-        "在主页的 **人物模型** 卡片里点 **选择 VRM 模型…**，选中文件。",
+        "在主页的 **人物模型** 卡片里点 **选择 VRM 模型…**。要恢复 NIMBY3D 娘，请选择新版本目录里的 **manager/payload/nimby3d_avatar.vrm**。",
         "启动（或重启）游戏。按 **Ctrl+F10** 进入第一人称，再按 **C** 切到第三人称。",
       ]],
       ["ok", "模型只会复制到你自己的游戏文件夹，不会上传或分享。模型的版权归原作者所有，请遵守作者的使用条款。点 **移除** 即可把它从游戏文件夹删掉。"],
@@ -205,8 +209,12 @@ window.N3D_GUIDE = {
       ["h3", "状态方块"],
       ["p", "游戏窗口左下角的小方块显示插件当前的状态："],
       ["swatches", [["#ef4444", "红色：正在寻找视野在地图上的位置"], ["#22c55e", "绿色：已找到位置"], ["#22d3ee", "青色：正在显示 3D"], ["#f59e0b", "橙色：3D 已开启，但位置未知"]]],
+      ["h3", "体检"],
+      ["p", "主页的 **体检** 卡片读取插件在上一次游戏里写下的记录，用大白话告诉你：读了哪些模组和 3D 模型，多少节车厢用上了自己的模型，以及每一个被拒绝的文件和原因。**复制报告** 给出一段可以贴进问题反馈的文字，里面没有文件夹路径，也没有你的用户名。游戏文件夹里的插件要是 0.2.0 或更新的版本，这张卡片才有内容。"],
       ["h3", "日志"],
       ["p", "主页底部活动面板里的 **插件日志** 和 **ReShade 日志** 标签页显示游戏文件夹中 `nimby3d_probe.log` 和 `ReShade.log` 的最后几行；旁边的文件夹按钮可在资源管理器中打开它们。"],
+      ["h3", "站名牌上没有图标"],
+      ["p", "站台上的站名牌会显示车站自己的图标，或者停靠线路的图标（最多 9 个）。这需要 NIMBY Rails 1.20 的存档，并且图标是 PNG 文件。图标是在更新存档数据时读取的：请保留图标模组；在游戏里换了图标后，先保存，再点 **更新存档数据**。旧存档、SVG 图标和没有图标的车站，站名牌上只有站名。"],
       ["h3", "游戏里没有变化？"],
       ["bullets", [
         "确认主页显示 **已启用**；停用过的话点 **启用**。",

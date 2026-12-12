@@ -1,7 +1,8 @@
 /* The Add-on settings page of Nimby3D: every setting of the in-game panel (F10) that nimby3d.ini keeps, described by
    settings_schema.json (tools/dump_settings.cpp), shown by the panel's pages and changed in nimby3d.ini of the game
-   folder line by line (manager/nimby3d_ini.py: comments and everything else in the file stay as they are). Plus where
-   the add-on's files are. A page of app.js (mount(root, ctx)). */
+   folder line by line (manager/nimby3d_ini.py: comments and everything else in the file stay as they are). Plus the
+   manager's own switch for looking for new versions, and where the add-on's files are. A page of app.js
+   (mount(root, ctx)). */
 "use strict";
 (() => {
   const B = (window.N3D_BUILTIN_PAGES = window.N3D_BUILTIN_PAGES || {});
@@ -30,6 +31,7 @@
           </aside>
           <div class="st-main" id="st-main"></div>
         </div>
+        <section class="card st-where st-own" id="st-own" style="--i:2" hidden></section>
         <section class="card st-where" id="st-where" style="--i:3"></section>`;
 
       const L = (x) => (x && typeof x === "object" ? x[ctx.lang] || x.en || x.zh || "" : String(x ?? ""));
@@ -95,6 +97,7 @@
 
         renderPages();
         renderMain();
+        renderOwn();
         renderWhere();
       }
       function inPage(s, id) { return (s.pages || []).includes(Number(id)); }
@@ -179,6 +182,35 @@
         if (s.kind === "date") return d === 0 ? T("电脑的日期", "the computer's date") : `${Math.floor(d / 100)}-${d % 100}`;
         if (s.kind === "zone") return d === -99 ? T("自动", "auto") : zoneText(d);
         return fmt(s, d);
+      }
+      // The manager's own prefs (kept in its own folder, not in nimby3d.ini): whether it looks for new versions.
+      let ownBusy = false;
+      function renderOwn() {
+        const box = $("#st-own");
+        const p = ctx.prefs();
+        box.hidden = p.check_updates === undefined; // (a manager that does not look for them)
+        if (box.hidden) return;
+        box.innerHTML = `<div class="card-head"><div class="card-icon">${icon("i-bell")}</div><h2>${esc(T("Nimby3D 本身", "Nimby3D itself"))}</h2></div>
+          <div class="st-file st-own-row">
+            <div class="st-file-ic">${icon("i-update")}</div>
+            <div class="st-file-main"><div class="st-file-name"><b id="st-updates-name">${esc(T("检查新版本", "Check for new versions"))}</b></div>
+              <div class="st-file-about">${esc(T("Nimby3D 启动时会向 GitHub 查询最新的发布版本（不是每次都查），有新版本时在主页提示。请求里不包含任何关于你或你的游戏的信息。",
+                "When it starts, Nimby3D asks GitHub for the latest release (not every time), and says so on the Home page when there is a newer one. The request carries nothing about you or your game."))}</div></div>
+            <button type="button" class="switch sm" role="switch" id="st-updates" aria-checked="${p.check_updates !== false}" aria-labelledby="st-updates-name"${ownBusy ? " disabled" : ""}><span class="track"><span class="thumb"></span></span></button>
+          </div>`;
+      }
+      async function toggleUpdates() {
+        if (ownBusy) return;
+        const on = ctx.prefs().check_updates === false;
+        ownBusy = true;
+        $("#st-updates").setAttribute("aria-checked", String(on)); // (shown at once; put back if it is refused)
+        $("#st-updates").disabled = true;
+        const r = await ctx.setPref("check_updates", on);
+        ownBusy = false;
+        if (!r || !r.ok) ctx.toast(ctx.errText(r), "error");
+        renderOwn();
+        const sw = $("#st-updates");
+        if (sw) sw.focus({ preventScroll: true });
       }
       function renderWhere() {
         const box = $("#st-where");
@@ -324,6 +356,7 @@
         } catch (e) { ctx.toast(e.message, "error"); }
         load(true);
       });
+      $("#st-own").addEventListener("click", (ev) => { if (ev.target.closest("#st-updates")) toggleUpdates(); });
       $("#st-where").addEventListener("click", (ev) => {
         const b = ev.target.closest("[data-open]");
         if (b) ctx.call("open_game_file", { name: b.dataset.open }).catch((e) => ctx.toast(e.message, "error"));

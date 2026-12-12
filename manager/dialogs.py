@@ -44,8 +44,16 @@ _user.GetForegroundWindow.restype = wintypes.HWND
 _user.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 
 
+def _never_in_tests() -> None:
+    """With N3D_NO_SHELL set (tests) no dialog is ever shown: the manager does not ask for one then, and a call that
+    gets here all the same fails instead of waiting on the desktop for an answer."""
+    if os.environ.get("N3D_NO_SHELL"):
+        raise OSError("no dialog is shown while N3D_NO_SHELL is set")
+
+
 def open_file(title: str, filters: list[tuple[str, str]], initial_dir: str | None = None) -> str | None:
     """filters: [("VRM model", "*.vrm"), ...]. Returns the chosen path or None."""
+    _never_in_tests()
     spec = "".join(f"{label} ({pattern})\0{pattern}\0" for label, pattern in filters) + "\0"
     filt = ctypes.create_unicode_buffer(spec, len(spec) + 1)
     buf = ctypes.create_unicode_buffer(4096)
@@ -86,6 +94,7 @@ def safe_file_name(name) -> str:
 
 def save_file(title: str, filters: list[tuple[str, str]], name: str = "", initial_dir: str | None = None) -> str | None:
     """A save dialog (asks before replacing a file). The first filter's first extension is added when none is typed."""
+    _never_in_tests()
     spec = "".join(f"{label} ({pattern})\0{pattern}\0" for label, pattern in filters) + "\0"
     filt = ctypes.create_unicode_buffer(spec, len(spec) + 1)
     buf = ctypes.create_unicode_buffer(safe_file_name(name), 4096)
@@ -117,6 +126,7 @@ def save_file(title: str, filters: list[tuple[str, str]], name: str = "", initia
 
 
 def pick_folder(title: str, initial_dir: str | None = None) -> str | None:
+    _never_in_tests()
     _ole.CoInitializeEx(None, 0x2)  # apartment-threaded, as the shell dialog wants
     try:
         start = ctypes.create_unicode_buffer(initial_dir) if initial_dir and os.path.isdir(initial_dir) else None

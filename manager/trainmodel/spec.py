@@ -406,6 +406,7 @@ def _check_carbody(ck, s, keys, level):
                 f"为 {s['height']} 米，但断面最高处为 {top} 米（以断面为准）")
     ck.paint(body, "underside_paint", "body.underside_paint", keys)
     ck.paint(body, "end_paint", "body.end_paint", keys)
+    sound = len(ck.errors)
     st = ck.nums(body, "stations", "body.stations", increasing=True)
     if st is not None and any(not (-half < x < half) for x in st):
         ck.err("body.stations", f"every station must lie inside the body (between {-half:.3f} and {half:.3f})",
@@ -427,6 +428,8 @@ def _check_carbody(ck, s, keys, level):
         for k in ("below", "base", "rise", "from"):
             ck.num(K, k, f"body.end_skirt.{k}", -L, L)
         ck.num(K, "length", "body.end_skirt.length", 0, L, lo_open=True)
+    if len(ck.errors) == sound:
+        _check_outline(ck, s, half, st)
     mz = ck.num(body, "aperture_min_z", "body.aperture_min_z", 0, hw, lo_open=True)
     ck.num(body, "center_y", "body.center_y", ys[0], top)
     lin = body.get("lining")
@@ -685,6 +688,38 @@ _BILEVEL_SIZES = ("length", "width", "thickness", "depth", "radius", "rise", "pi
 _BILEVEL_FIXED = ("a", "b", "size")
 
 
+def _check_outline(ck, s, half, stations):
+    """The cross-section must stay an outline at every station: the end taper lowers the roof's levels and the end
+    skirt lifts the lowest ones, and a level carried past the next one makes the outline cross itself (a body with
+    faces inside out)."""
+    from .carbody import make_profile       # (the heights as they are built)
+    body = s["body"]
+    ys = [lv["y"] for lv in body["profile"]]
+
+    def crossed(spec):
+        profile = make_profile(spec, half)
+        for x in [half] + list(stations):
+            hs = [y for y, _z in profile(x)[:len(ys)]]
+            for i in range(len(hs) - 1):
+                if hs[i + 1] < hs[i] - 1e-9:
+                    return i, hs[i], hs[i + 1]
+        return None
+    hit = crossed(s)
+    if hit is None:
+        return
+    i, low, high = hit
+    if crossed({**s, "body": {**body, "end_skirt": {}}}) is None:
+        ck.err("body.end_skirt.rise", f"lifts the level at {ys[i]} m to {low:.3f} m, above the next level ({ys[i + 1]} m, {high:.3f} m at that place): "
+                                      "the outline would cross itself. Lower base or rise",
+               f"把 {ys[i]} 米的一层抬到了 {low:.3f} 米，高过上一层（{ys[i + 1]} 米，该处为 {high:.3f} 米）：断面轮廓会自相交。"
+               "请减小 base 或 rise")
+    else:
+        ck.err("body.end_taper.roof_drop", f"lowers the level at {ys[i + 1]} m to {high:.3f} m at the ends, below the level under it ({ys[i]} m, {low:.3f} m there): "
+                                           "the outline would cross itself. Lower roof_drop or raise roof_span",
+               f"在车端把 {ys[i + 1]} 米的一层降到了 {high:.3f} 米，低于下面一层（{ys[i]} 米，该处为 {low:.3f} 米）：断面轮廓会自相交。"
+               "请减小 roof_drop 或加大 roof_span")
+
+
 def _check_bilevel(ck, over):
     """interior.bilevel: overrides of interior.BILEVEL, each of the kind of the value it replaces."""
     from .interior import BILEVEL
@@ -748,8 +783,27 @@ def _check_hood(ck, s, keys):
         ck.err("hood.sections", "x must increase from one section to the next", "各截面的 x 须逐个增大")
     R = ck.obj(H, "ring", "hood.ring")
     if R:
-        for k in ("bottom_z", "belt_y", "upper_y", "upper_above", "upper_drop", "roof_z"):
-            ck.num(R, k, f"hood.ring.{k}", 0, 8)
+        vals = [ck.num(R, k, f"hood.ring.{k}", 0, 8) for k in ("bottom_z", "belt_y", "upper_y", "upper_above", "upper_drop", "roof_z")]
+        if good and None not in vals:
+            # Up a section's side the heights come in this order: belt, upper line, shoulder. Out of order the outline
+            # doubles back on itself (faces inside out). (The floor may lie above the belt: a skirt that hangs down.)
+            _bz, belt, upper, above, drop, _rz = vals
+            for i, (_x, _w, _low, sh, _rf) in enumerate(secs):
+                high = sh > above
+                up = upper if high else sh - drop
+                if up > sh:
+                    ck.err("hood.ring.upper_y", f"lies above the shoulder of hood.sections[{i}] ({sh}): at most that, or raise upper_above so that this section takes its upper line from its shoulder",
+                           f"高于 hood.sections[{i}] 的肩高（{sh}）：须不超过它，或加大 upper_above，让这个截面的上线取自肩高")
+                    break
+                if belt > up:
+                    if high:
+                        ck.err("hood.ring.belt_y", f"lies above the upper line (upper_y, {upper}): the belt must be at or below it",
+                               f"高于上线（upper_y，{upper}）：腰线须不高于上线")
+                    else:
+                        ck.err("hood.ring.belt_y", f"lies above the upper line of hood.sections[{i}] (its shoulder {sh} less upper_drop {drop} = {up:.4g}): "
+                                                   "lower the belt or upper_drop, or raise that shoulder",
+                               f"高于 hood.sections[{i}] 的上线（肩高 {sh} 减 upper_drop {drop} = {up:.4g}）：请降低腰线或 upper_drop，或抬高该截面的肩")
+                    break
     rp = H.get("ring_paint")
     if not isinstance(rp, list) or len(rp) != 10:
         ck.err("hood.ring_paint", "must list 10 material keys, one per segment of a section", "须列出 10 个材质名，每段一个")
@@ -784,7 +838,7 @@ def _check_hood(ck, s, keys):
 
 def _check_import(ck, s):
     """A model imported from GLB files: LOD0's file must be there; the others are optional (made
-    from LOD0 by leaving out small parts and the interior)."""
+    from LOD0 by leaving out small parts and the interior, and collapsing edges down to a number of triangles)."""
     imp = ck.obj(s, "import", "import")
     if not imp:
         return
@@ -812,10 +866,23 @@ def _check_import(ck, s):
     if off is not None and (not isinstance(off, list) or len(off) != 3 or not all(_isnum(v) and abs(v) <= 1000 for v in off)):
         ck.err("import.offset", "must be 3 numbers [x, y, z] (each between -1000 and 1000)", "须为 3 个数 [x, y, z]（各在 -1000 到 1000 之间）")
     for k in ("lod1_cell", "lod2_cell"):
+        # how far (m) the surface may move when the level is made from LOD0; left out: by the unit's length
         cell = ck.num(imp, k, f"import.{k}", 0, 10, required=False)
         if cell is not None and 0 < cell < .001:
-            ck.err(f"import.{k}", "must be 0 (vertices are not merged) or at least 0.001", "须为 0（不合并顶点）或不小于 0.001")
+            ck.err(f"import.{k}", "must be 0 (the level is not simplified) or at least 0.001", "须为 0（该级不做简化）或不小于 0.001")
+    for k in ("lod1_triangles", "lod2_triangles"):
+        # the number of triangles the level is brought down to; left out: by LOD0's
+        n = imp.get(k)
+        if n is not None and (not _isnum(n) or n != int(n) or not 100 <= n <= 1000000):
+            ck.err(f"import.{k}", "must be a whole number from 100 to 1,000,000 (or left out: about half of LOD0's triangles for LOD1, 15 % for LOD2)",
+                   "须为 100 到 1,000,000 的整数（或留空：LOD1 约为 LOD0 三角形数的一半，LOD2 约 15%）")
     ck.flag(imp, "lod2_drop_interior", "import.lod2_drop_interior")
+    # the file's textures: used or not (left out: used), and the largest side one is written with (left out: 1024)
+    ck.flag(imp, "textures", "import.textures")
+    side = imp.get("texture_size")
+    if side is not None and (not _isnum(side) or side != int(side) or not 16 <= side <= 2048):
+        ck.err("import.texture_size", "must be a whole number from 16 to 2048: the largest side, in pixels, a texture is written with (or left out: 1024)",
+               "须为 16 到 2048 的整数：贴图写出时最长边的像素数（或留空：1024）")
     ck.num(imp, "lod1_drop_below", "import.lod1_drop_below", 0, 10, required=False)
     ck.num(imp, "lod2_drop_below", "import.lod2_drop_below", 0, 10, required=False)
 

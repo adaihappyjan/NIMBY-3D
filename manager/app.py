@@ -150,6 +150,12 @@ PICK_TITLES = {
 
 # ---------------------------------------------------------------- small helpers
 
+def no_shell() -> bool:
+    """N3D_NO_SHELL is set (tests): nothing may show on the desktop and no other program may be started - no window,
+    no browser, no Explorer, no dialog, no message box - and a manager that is already running is left alone."""
+    return bool(os.environ.get("N3D_NO_SHELL"))
+
+
 def system_lang() -> str:
     """zh when Windows' display language is a Chinese one, else en."""
     try:
@@ -345,8 +351,11 @@ def picture_info(data: bytes) -> tuple[str, int, int] | None:
 
 
 class Settings:
+    # (check_updates: whether GitHub may be asked for the latest release, Api.update_check; update_later: the version
+    # whose notice the player has put off with "Later" on the Home page, so that it stays put off after a restart)
     DEFAULTS = {"lang": None, "theme": "system", "game_dir": None, "save": None, "log_open": True, "log_tab": "activity", "auto_watch": False,
-                "skin": "classic"}
+                "skin": "classic", "check_updates": True, "update_later": ""}
+    VERSION_TEXT = re.compile(r"[0-9A-Za-z.+-]{0,32}\Z")  # what update_later may hold: a version as a release names it, or nothing
     CHOICES = {"lang": (None, "zh", "en"), "theme": ("system", "light", "dark"), "log_tab": ("activity", "addon", "reshade"), "skin": SKINS}
 
     def __init__(self, path: Path):
@@ -357,6 +366,10 @@ class Settings:
             loaded = json.loads(path.read_text("utf-8"))
             if isinstance(loaded, dict):
                 self.data.update({k: v for k, v in loaded.items() if k in self.DEFAULTS})
+        if self.data["check_updates"] is not True:  # (whatever else a file edited by hand says there: nothing is asked)
+            self.data["check_updates"] = False
+        if not isinstance(self.data["update_later"], str) or not self.VERSION_TEXT.match(self.data["update_later"]):
+            self.data["update_later"] = ""
 
     def get(self, key):
         return self.data.get(key)
@@ -366,8 +379,10 @@ class Settings:
             raise ValueError(f"unknown setting {key}")
         if key in self.CHOICES and value not in self.CHOICES[key]:
             raise ValueError(f"bad value for {key}")
-        if key in ("log_open", "auto_watch"):
+        if key in ("log_open", "auto_watch", "check_updates"):
             value = bool(value)
+        if key == "update_later" and (not isinstance(value, str) or not self.VERSION_TEXT.match(value)):
+            raise ValueError(f"bad value for {key}")
         with self.lock:
             self.data[key] = value
             with contextlib.suppress(OSError):
@@ -407,12 +422,671 @@ class Events:
             return {"seq": self.seq, "events": [e for e in self.items if e["seq"] > seq][-500:]}
 
 
+# ---------------------------------------------------------------- new versions
+
+# Whether a newer Nimby3D has been released: GitHub is asked for the project's latest release. The request says
+# nothing of the player or the machine (no version, no identifier; a fixed User-Agent), and none is made when the
+# player has switched the check off (the "check_updates" preference).
+REPO = "adaihappyjan/NIMBY-3D"
+RELEASES_API = f"https://api.github.com/repos/{REPO}/releases/latest"   # N3D_UPDATE_URL replaces it (tests)
+RELEASE_PAGE = f"https://github.com/{REPO}/releases/tag/"
+UPDATE_CACHE = "update_check.json"   # in the manager's own folder: the last answer, so GitHub is not asked at every start
+UPDATE_TIMEOUT = 5.0                 # seconds, for connecting and for the whole answer
+UPDATE_MAX_BYTES = 256 << 10         # (GitHub describes one release in a few kilobytes)
+UPDATE_KEEP_GOOD, UPDATE_KEEP_FAILED, UPDATE_FORCE_GAP = 12 * 3600, 3600, 60   # seconds an answer is reused
+UPDATE_NOTES_CHARS = 1500
+UPDATE_ERRORS = ("offline", "rate_limited", "bad_reply")
+
+
+def version_numbers(text) -> tuple[int, ...] | None:
+    """(0, 10, 0) for "v0.10.0" or "0.10.0-beta2": the numbers a version begins with; a leading v and whatever follows
+    the numbers are left out. None for a text that does not begin with a number (such a tag is no version)."""
+    m = re.match(r"[vV]?(\d{1,6}(?:\.\d{1,6}){0,5})(?!\d)", str(text or "").strip())
+    return tuple(int(x) for x in m.group(1).split(".")) if m else None
+
+
+def version_newer(a, b) -> bool:
+    """Whether version a is newer than b, number by number (0.10.0 is newer than 0.9.1; 0.2 is 0.2.0). False when
+    either is not a version."""
+    x, y = version_numbers(a), version_numbers(b)
+    if x is None or y is None:
+        return False
+    n = max(len(x), len(y))
+    return x + (0,) * (n - len(x)) > y + (0,) * (n - len(y))
+
+
+def plain_notes(text, limit: int = UPDATE_NOTES_CHARS) -> str:
+    """A release's description (Markdown) as plain text of at most `limit` characters: no tags, no link addresses,
+    no heading or emphasis marks, no control characters. The page still shows it as text, never as HTML."""
+    s = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    s = re.sub(r"<!--.*?-->", "", s, flags=re.S)
+    s = re.sub(r"<[^>\n]{1,200}>", "", s)
+    s = re.sub(r"!\[([^\]\n]*)\]\([^)\n]*\)", r"\1", s)   # a picture: its caption
+    s = re.sub(r"\[([^\]\n]+)\]\([^)\n]*\)", r"\1", s)    # a link: its text
+    s = re.sub(r"(?m)^[ \t]{0,3}#{1,6}[ \t]*", "", s)
+    s = re.sub(r"(?m)^([ \t]*)[*+][ \t]+", r"\1- ", s)
+    s = re.sub(r"\*\*|~~|`{1,3}", "", s)
+    s = "".join(c if c == "\n" or (ord(c) >= 0x20 and ord(c) != 0x7F) else " " for c in s)
+    s = re.sub(r"[ \t]+\n", "\n", s)
+    s = re.sub(r"\n{3,}", "\n\n", s).strip()
+    if len(s) > limit:
+        s = s[:limit - 1]
+        cut = max(s.rfind(" "), s.rfind("\n"))
+        s = (s[:cut] if cut > limit - 120 else s).rstrip() + "…"
+    return s
+
+
+class _OtherHost(Exception):
+    """The answer sends the request on to another host."""
+
+
+def fetch_latest_release(url: str, timeout: float) -> tuple[str | None, dict | None]:
+    """Asks `url` for the latest release: (None, {"latest", "tag", "notes"}) or (one of UPDATE_ERRORS, None).
+    Standard library only; the answer is read up to UPDATE_MAX_BYTES and for `timeout` seconds at most, and a
+    redirect is followed only on the same host (never from https to http)."""
+    import http.client
+    import urllib.error
+    import urllib.request
+
+    class SameHost(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            try:
+                old, new = urlsplit(req.full_url), urlsplit(newurl)
+                same = (new.scheme, new.hostname, new.port) == (old.scheme, old.hostname, old.port)
+            except ValueError:
+                same = False
+            if not same:
+                raise _OtherHost(newurl)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    handlers: list = [SameHost]
+    try:
+        if urlsplit(url).scheme not in ("http", "https"):  # (an address, not a file)
+            return "bad_reply", None
+        if urlsplit(url).hostname in ("127.0.0.1", "localhost", "::1"):
+            handlers.append(urllib.request.ProxyHandler({}))  # (a test's own server is not asked for through the system's proxy)
+        request = urllib.request.Request(url, headers={"User-Agent": "Nimby3D-manager", "Accept": "application/vnd.github+json"})
+        deadline = time.monotonic() + timeout
+        with urllib.request.build_opener(*handlers).open(request, timeout=timeout) as answer:
+            if answer.status != 200:
+                return "bad_reply", None
+            data = b""
+            while len(data) <= UPDATE_MAX_BYTES:
+                if time.monotonic() > deadline:
+                    return "offline", None
+                chunk = answer.read1(16384)
+                if not chunk:
+                    break
+                data += chunk
+        if len(data) > UPDATE_MAX_BYTES:
+            return "bad_reply", None
+        found = json.loads(data.decode("utf-8"))
+    except _OtherHost:
+        return "bad_reply", None
+    except urllib.error.HTTPError as ex:
+        # GitHub's limit for callers without an account (60 an hour from one address): 403 or 429, the count left at 0
+        limited = ex.code == 429 or (ex.code == 403 and (ex.headers.get("x-ratelimit-remaining") == "0" or ex.headers.get("retry-after")))
+        with contextlib.suppress(Exception):
+            ex.close()
+        return ("rate_limited" if limited else "bad_reply"), None
+    except OSError:  # no network, no such host, refused, timed out, a certificate that does not hold
+        return "offline", None
+    except (http.client.HTTPException, ValueError, RecursionError):  # not HTTP, not JSON, not an address
+        return "bad_reply", None
+    tag = found.get("tag_name") if isinstance(found, dict) else None
+    numbers = version_numbers(tag) if isinstance(tag, str) else None
+    if numbers is None:
+        return "bad_reply", None
+    return None, {"latest": ".".join(str(n) for n in numbers), "tag": tag.strip(), "notes": plain_notes(found.get("body"))}
+
+
+def latest_release(url: str, timeout: float) -> tuple[str | None, dict | None]:
+    """fetch_latest_release on a thread of its own, waited for `timeout` seconds and a little: looking a host up has
+    no timeout of its own, and an answer can trickle. "offline" when it has not come by then."""
+    box: list = []
+    thread = threading.Thread(target=lambda: box.append(fetch_latest_release(url, timeout)), name="n3d-update", daemon=True)
+    thread.start()
+    thread.join(timeout + 1.0)
+    return box[0] if box else ("offline", None)
+
+
+def read_update_cache(path: Path) -> dict | None:
+    """The last answer as update_check keeps it; None when there is none or the file is not one of its own."""
+    try:
+        rec = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(rec, dict) or isinstance(rec.get("checked"), bool) or not isinstance(rec.get("checked"), (int, float)):
+        return None
+    if rec.get("error") not in (None,) + UPDATE_ERRORS:
+        return None
+    latest, tag, notes = rec.get("latest"), rec.get("tag"), rec.get("notes")
+    if latest is not None and (not isinstance(latest, str) or version_numbers(latest) is None or not isinstance(tag, str)):
+        return None
+    return {"checked": rec["checked"], "error": rec.get("error"), "latest": latest, "tag": tag if latest else None,
+            "notes": notes[:UPDATE_NOTES_CHARS] if isinstance(notes, str) and latest else ""}
+
+
+# ---------------------------------------------------------------- the check-up
+
+# What the add-on says of its own state. Among the prose of its log (nimby3d_probe.log in the game folder, written
+# anew at every start of the game: one file, one session) it writes lines a program can read (src/health.h):
+#
+#     <HH:MM:SS.mmm> health: <name> key=value key=value ...
+#
+# <name> and the keys are of [a-z0-9_]+; a value is a bare token or a string in double quotes in which \ and " are
+# written \\ and \". Names and keys this reader does not know are passed on as they are, a key that is not there is
+# "not known", and for every name but `issue` the last line of that name is the state now. An `issue` line is one
+# thing the add-on refused, skipped or cut (at most HEALTH_ISSUES a read of the mods, `gen`; `issues_more` counts
+# the rest). The mods are read again when they change, and a read that fails leaves the one before it in use (a
+# `stock` line names both: `gen`, the read it speaks of, and `in_use`): shown are the issues of the read in use, of
+# a newer read that did not come into use, and those that name no read.
+HEALTH_LOG = "nimby3d_probe.log"
+HEALTH_SCAN_BYTES = 64 << 20    # of a larger log only the beginning and the end are read (a session's log is far smaller)
+HEALTH_HEAD_BYTES = 8 << 20
+HEALTH_SCAN_SECONDS = 3.0       # ... and reading stops after this long, whatever the disk does
+HEALTH_LINE_BYTES = 8192        # (a health line is a few hundred bytes: what is longer is not one)
+HEALTH_ISSUES = 64
+HEALTH_NAMES, HEALTH_KEYS, HEALTH_TEXT_CHARS = 48, 32, 400
+HEALTH_KINDS = ("list", "manifest", "model", "limit", "gpu", "other")
+_HEALTH_LINE = re.compile(rb"^(?:[0-9][0-9:.]{0,15} )?health: ([a-z0-9_]{1,32})(?: ([^\r\n]*))?\r?$", re.MULTILINE)
+_HEALTH_PAIR = re.compile(r'([a-z0-9_]{1,32})=(?:"((?:[^"\\]|\\.)*)"|([^\s"]*))(?= |$)')
+
+# an issue's code -> what it means, in English (used when the add-on gave no sentence of its own) and in Chinese.
+# A code that is not here is shown with the add-on's own English sentence in both languages. "gov_" stands for every
+# code that begins so and has no entry of its own (what is wrong inside a model file). The codes are raised in
+# src/addon.cpp (the lists, the limits, the graphics card) and src/vehicle_models.h (the model packs).
+ISSUE_TEXT = {
+    "list_unreadable": ("mod.txt cannot be read; the mod's units are not known.", "mod.txt 无法读取，这个模组的车辆无法识别。"),
+    "list_too_large": ("mod.txt is larger than 4 MB; it is not read.", "mod.txt 超过 4 MB 的上限，没有读取。"),
+    "list_read_failed": ("The mod's list could not be read through (out of memory?); it is left out, the others are read.",
+                         "这个模组的车辆列表没能读完（可能是内存不足），已跳过；其他模组照常读取。"),
+    "local_mod_name_taken": ("The local mod's folder has the name of a Workshop item, so it is not read: give the folder a name of its own.",
+                             "这个本地模组的文件夹名与某个创意工坊项目相同，所以没有读取：请给文件夹换一个名字。"),
+    "lists_failed": ("The unit lists could not be read (out of memory?): no train is told apart this time.", "车辆列表读取失败（可能是内存不足）：这次无法区分各种列车。"),
+    "units_left_out": ("Units past what a list, or all the lists together, may hold are left out.", "车辆种类超过了上限（单个列表或所有列表合计），多出的没有读取。"),
+    "trains_left_out": ("Trains past what the lists together may hold are left out.", "列车数量超过了所有列表合计的上限，多出的没有读取。"),
+    "compositions_left_out": ("Compositions that are too long, or past what the lists together may hold, are left out.",
+                              "有的编组过长，或编组数量超过了所有列表合计的上限，这些编组没有读取。"),
+    "mods_skipped": ("Some mods could not be gone through (out of memory?); they are left out, the others are read.", "有些模组没能检查（可能是内存不足），已跳过；其他模组照常读取。"),
+    "borrow_line_bad": ("A line of nimby3d_vehicles.txt is not of the form <mod>/<unit> = <mod>/<unit>; it is skipped.",
+                        "nimby3d_vehicles.txt 里有一行不符合“<模组>/<车辆> = <模组>/<车辆>”的格式，已跳过。"),
+    "borrow_not_found": ("nimby3d_vehicles.txt lends a model to a unit, but that model or that unit was not found; the line is skipped.",
+                         "nimby3d_vehicles.txt 里要借用的模型或要使用它的车辆没有找到，这一行已跳过。"),
+    "packs_read_failed": ("The model packs could not be read through (out of memory?): no vehicle has a model of its own this time.",
+                          "模型包没能读完（可能是内存不足）：这次所有车辆都没有自己的模型。"),
+    "reload_failed": ("The mods could not be read again (out of memory?): what was read before stays in use.", "重新读取模组失败（可能是内存不足）：继续使用之前读到的内容。"),
+    "card_full": ("The graphics card's room for vehicle models is full: this model is not sent to it, and its cars keep the generic model.",
+                  "显卡上留给车辆模型的空间已满：这个模型没有送上显卡，它的车厢继续使用通用模型。"),
+    "upload_failed": ("The graphics card did not take a level of detail of this model: its cars use the levels the card has, or the generic model.",
+                      "显卡没有接受这个模型的某个细节层级（LOD）：它的车厢使用显卡上已有的层级，或者通用模型。"),
+    "limit_frame_triangles": ("The models in view have more triangles than one picture may draw: some cars keep the generic model.",
+                              "画面中的模型三角形总数超过了一帧的上限：部分车厢使用通用模型。"),
+    "pack_read_failed": ("The model pack could not be read through (out of memory?); it is not used.", "读取这个模型包时出错（可能是内存不足），整个模型包未使用。"),
+    "manifest_unreadable": ("manifest.json cannot be read; the model pack is not used.", "manifest.json 无法读取，这个模型包未使用。"),
+    "manifest_too_large": ("manifest.json is larger than 1 MB; the model pack is not used.", "manifest.json 超过 1 MB 的上限，这个模型包未使用。"),
+    "manifest_not_json": ("manifest.json is not JSON; the model pack is not used.", "manifest.json 不是有效的 JSON，这个模型包未使用。"),
+    "manifest_schema": ("manifest.json is of another schema or format (schema 2 with GOV2 is needed); the model pack is not used.",
+                        "manifest.json 的版本或格式不受支持（需要 schema 2 和 GOV2），这个模型包未使用。"),
+    "manifest_source": ("manifest.json is made for another mod (its source_workshop_id is not this mod's); the model pack is not used.",
+                        "manifest.json 标明的来源不是这个模组（source_workshop_id 不符），这个模型包未使用。"),
+    "manifest_no_models": ("manifest.json has no list of models; the model pack is not used.", "manifest.json 里没有模型列表（models），这个模型包未使用。"),
+    "limit_manifest_models": ("manifest.json names more models than a pack may; the rest are not read.", "manifest.json 列出的模型超过了一个模型包的上限，多出的部分没有读取。"),
+    "limit_models_total": ("As many models are in use as there may be; this one is not used.", "模型总数已达上限，这个模型未使用。"),
+    "limit_read_total": ("The model packs read before this one already reach the limit of what is read; this model is not used.",
+                         "已读取的模型包总大小达到上限，这个模型未使用。"),
+    "limit_kept_total": ("The models read before this one fill the memory models may take; this model is not used.", "模型可用的内存已满，这个模型未使用。"),
+    "model_entry_incomplete": ("An entry of manifest.json is incomplete (it needs a unit_id, a length_m above 0 and a list of variants); it is skipped.",
+                               "manifest.json 里有一项不完整（需要 unit_id、大于 0 的 length_m 和 variants 列表），已跳过。"),
+    "model_named_twice": ("The unit's model is named twice; the one read first is kept.", "同一种车辆的模型被列出了两次，保留先读到的那个。"),
+    "model_length": ("The model's length_m is no vehicle's length; the model is not used.", "length_m 不是车辆应有的长度，这个模型未使用。"),
+    "variant_incomplete": ("A level of detail lacks its level, a plain file name or its hash; the model is not used.", "有一个细节层级（LOD）缺少层级编号、文件名或哈希值，这个模型未使用。"),
+    "lod_twice": ("A level of detail is given twice; the model is not used.", "同一个细节层级（LOD）出现了两次，这个模型未使用。"),
+    "lod_missing": ("A level of detail is missing; the model is not used.", "缺少一个细节层级（LOD），这个模型未使用。"),
+    "no_lods": ("The model names no level of detail; it is not used.", "没有列出任何细节层级（LOD），这个模型未使用。"),
+    "file_unreadable": ("The model file cannot be read; the model is not used.", "模型文件无法读取，这个模型未使用。"),
+    "hash_mismatch": ("The model file is not the one manifest.json names (its hash differs); the model is not used.", "模型文件与 manifest.json 登记的不一致（哈希值不同），这个模型未使用。"),
+    "model_reach": ("The model reaches many times further than its length_m; it is not used.", "模型的范围远远超出它的 length_m，这个模型未使用。"),
+    "gov_not_v2": ("The model file is not GOV2; the model is not used.", "模型文件不是 GOV2 格式，这个模型未使用。"),
+    "gov_truncated": ("The model file ends too early; the model is not used.", "模型文件不完整（提前结束），这个模型未使用。"),
+    "gov_too_large": ("The model file is larger than 64 MB; the model is not used.", "模型文件超过 64 MB，这个模型未使用。"),
+    "gov_bad_magic": ("The file is not a GOV1 or GOV2 model; the model is not used.", "这个文件不是 GOV1 或 GOV2 模型，这个模型未使用。"),
+    "gov_": ("The model file's contents are not valid; the model is not used.", "模型文件的内容有误，这个模型未使用。"),
+    # A model's textures (the pictures its materials are painted with). None of these takes the model away: what a
+    # texture would have painted is drawn in the material's plain colour.
+    "texture_list": ("A level of detail's list of textures in manifest.json is not a list; its materials keep their plain colours.",
+                     "manifest.json 里有一个细节层级（LOD）的贴图列表写法不对，这一层级的材质按纯色显示。"),
+    "texture_entry_incomplete": ("An entry of a list of textures is incomplete or not valid (it needs a material's number, a plain file name and a hash); "
+                                 "it is skipped, and the material keeps its plain colour.",
+                                 "贴图列表里有一项不完整或写法有误（需要材质编号、文件名和哈希值），已跳过，对应的材质按纯色显示。"),
+    "texture_material": ("A texture is given to a material the model does not have, or a material is given a texture twice; that entry is skipped.",
+                         "有一张贴图指定的材质在模型里不存在，或者同一个材质被指定了两次贴图，这一项已跳过。"),
+    "texture_unreadable": ("The texture file cannot be read (is it missing?); the material keeps its plain colour.", "贴图文件无法读取（可能已丢失），对应的材质按纯色显示。"),
+    "texture_too_large": ("The texture file is larger than 24 MB; the material keeps its plain colour.", "贴图文件超过 24 MB，对应的材质按纯色显示。"),
+    "texture_hash_mismatch": ("The texture file is not the one manifest.json names (its hash differs); the material keeps its plain colour.",
+                              "贴图文件与 manifest.json 登记的不一致（哈希值不同），对应的材质按纯色显示。"),
+    "texture_not_png": ("The texture file is not a PNG image; the material keeps its plain colour.", "贴图文件不是 PNG 图片，对应的材质按纯色显示。"),
+    "texture_format": ("The texture is a kind of PNG image that is not read here (8 bits a channel, RGB or RGBA, not interlaced is); the material keeps its plain colour.",
+                       "这种 PNG 贴图读不了（只支持每通道 8 位的 RGB 或 RGBA、非隔行扫描），对应的材质按纯色显示。"),
+    "texture_size": ("The texture is wider or taller than 2048 pixels; the material keeps its plain colour.", "贴图的宽或高超过 2048 像素，对应的材质按纯色显示。"),
+    "texture_broken": ("The texture file is damaged; the material keeps its plain colour.", "贴图文件已损坏，对应的材质按纯色显示。"),
+    "limit_variant_textures": ("A level of detail's list of textures has more entries than it may (256); the rest are not read.",
+                               "一个细节层级（LOD）的贴图列表超过 256 项，多出的部分没有读取。"),
+    "limit_model_textures": ("The model uses more texture files than a model may (16); the materials of the rest keep their plain colours.",
+                             "这个模型用到的贴图文件超过 16 个，多出的没有使用，对应的材质按纯色显示。"),
+    "limit_textures_read": ("The model packs read before this texture already reach the limit of what is read; the material keeps its plain colour.",
+                            "已读取的模型包总大小达到上限，这张贴图没有读取，对应的材质按纯色显示。"),
+    "limit_textures_total": ("The textures read before this one fill the memory textures may take (512 MB); the material keeps its plain colour.",
+                             "贴图可用的内存已满（512 MB），这张贴图未使用，对应的材质按纯色显示。"),
+    "textures_unsupported": ("The graphics card could not make what drawing textures on models needs: the models are drawn in their plain colours.",
+                             "显卡无法提供在模型上显示贴图所需的功能：模型按纯色显示。"),
+    "texture_card_full": ("The graphics card's room for the models' textures is full (512 MB): this model is drawn in its plain colours.",
+                          "显卡上留给模型贴图的空间已满（512 MB）：这个模型按纯色显示。"),
+    "texture_upload_failed": ("The graphics card did not take a texture of this model (out of memory?): the model is drawn in its plain colours.",
+                              "显卡没有接受这个模型的贴图（可能是显存或内存不足）：这个模型按纯色显示。"),
+    "textures_late": ("This model's textures were still not ready after 20 seconds in view (a slow disk or processor, or very many textured trains "
+                      "at once?): it is drawn in its plain colours until they are.",
+                      "这个模型在画面里等了 20 秒，贴图还没有准备好（可能是硬盘或处理器较慢，或同时出现的带贴图列车很多）：贴图准备好之前先按纯色显示。"),
+}
+
+_ABSOLUTE_PATH = re.compile(r'(?:[A-Za-z]:[\\/]|\\\\[^\\/\s"<>|]+[\\/])(?:[^\\/:*?"<>|\r\n]*[\\/])*')
+_USERS_FOLDER = re.compile(r'(?i)\b(users|documents and settings)([\\/]+)[^\\/\s"<>|:]+')
+_NOT_PERSONAL = {"user", "users", "admin", "administrator", "owner", "public", "default", "guest", "home", "desktop"}
+
+
+def without_paths(text: str) -> str:
+    """The text with every absolute path cut down to its last part (the file's or the folder's own name)."""
+    return _ABSOLUTE_PATH.sub("", text)
+
+
+def user_names() -> list[str]:
+    """What names the person at this PC: the account, and the profile folder (they can differ, and a path may hold
+    the folder's short form). For leaving them out of a report; names that say nothing of a person are not listed."""
+    names = {os.environ.get("USERNAME") or ""}
+    for var in ("USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "HOME"):
+        parts = re.split(r"[\\/]+", os.environ.get(var) or "")
+        names.update(parts[i + 1] for i, part in enumerate(parts[:-1]) if part.lower() in ("users", "documents and settings"))
+    with contextlib.suppress(Exception):
+        names.add(Path.home().name)
+    keep = [n for n in names if n and n.lower() not in _NOT_PERSONAL and (len(n) >= 3 or not n.isascii())]
+    return sorted(keep, key=len, reverse=True)
+
+
+def without_person(text: str) -> str:
+    """The text without absolute paths (without_paths), without what follows "Users\\", and without the user's name."""
+    text = _USERS_FOLDER.sub(lambda m: f"{m.group(1)}{m.group(2)}<user>", without_paths(text))
+    for name in user_names():
+        if name.isascii():
+            text = re.sub(r"(?i)(?<![A-Za-z0-9])" + re.escape(name) + r"(?![A-Za-z0-9])", "<user>", text)
+        else:
+            text = text.replace(name, "<user>")
+    return text
+
+
+def _health_text(value) -> str:
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", str(value))[:HEALTH_TEXT_CHARS]
+
+
+def health_values(rest: str) -> dict:
+    """The key=value pairs of a health line (what follows its name). A bare number comes out as a number, anything
+    else as text. Reading stops at the first thing that is not a pair (a quote that never closes): what stood before
+    it counts, the rest of the line is left out."""
+    out: dict = {}
+    at = 0
+    while len(out) < HEALTH_KEYS:
+        while at < len(rest) and rest[at] == " ":
+            at += 1
+        m = _HEALTH_PAIR.match(rest, at) if at < len(rest) else None
+        if m is None:
+            break
+        if m.group(2) is not None:
+            value = _health_text(re.sub(r"\\(.)", r"\1", m.group(2)))
+        else:
+            raw = m.group(3)
+            value = int(raw) if re.fullmatch(r"-?\d{1,15}", raw) else float(raw) if re.fullmatch(r"-?\d{1,15}\.\d{1,6}", raw) else _health_text(raw)
+        out[m.group(1)] = value
+        at = m.end()
+    return out
+
+
+class HealthScan:
+    """What the health lines of one log say."""
+
+    def __init__(self):
+        self.last: dict[str, dict] = {}    # name -> the values of its last line (every name but the issues')
+        self.ready: dict | None = None     # the last `stock` line of a read that came into use (state=ready): its numbers hold
+        self.in_use: int | None = None     # the read in use, as the `stock` lines tell it
+        self.issues: dict = {}             # read (gen; None when a line names none) -> its issue lines' values, each once
+        self.left_out: dict = {}           # read -> issue lines past HEALTH_ISSUES (the add-on stops at as many)
+        self.more: dict = {}               # read -> n of its issues_more lines (how many the add-on only counted)
+        self.count = 0                     # health lines
+        self.lines = False                 # whether the log holds a whole line at all
+        self.partial = False               # not all of the log was read (too large, or it took too long)
+        self.stopped = False               # ... because it took too long: another try may read more
+
+    def _reads(self) -> set:
+        return {g for g in (*self.issues, *self.left_out, *self.more) if g is not None}
+
+    def _forget(self, gens) -> None:
+        for g in list(gens):
+            for held in (self.issues, self.left_out, self.more):
+                held.pop(g, None)
+
+    def _keeps(self, gen: int) -> bool:
+        """Whether read `gen`'s issues are of interest still: the read in use, and the newest read after it (one that
+        failed, or whose `stock` line is yet to come). Every other read's are let go - a session has as many reads
+        as the mods changed."""
+        base = self.in_use if self.in_use is not None else -1
+        if gen <= base:
+            return gen == base
+        later = {g for g in self._reads() if g > base}
+        if any(g > gen for g in later):
+            return False
+        self._forget(g for g in later if g < gen)
+        return True
+
+    def line(self, name: str, rest: str) -> None:
+        values = health_values(rest)
+        self.count += 1
+        gen = values.get("gen") if isinstance(values.get("gen"), int) else None
+        if name == "issue":
+            if gen is not None and not self._keeps(gen):
+                return
+            held = self.issues.setdefault(gen, [])
+            if values in held:  # (said again: the card's are, after a read that failed)
+                return
+            if len(held) < HEALTH_ISSUES:
+                held.append(values)
+            else:
+                self.left_out[gen] = self.left_out.get(gen, 0) + 1
+        elif name == "issues_more":
+            if gen is not None and isinstance(values.get("n"), int) and self._keeps(gen):
+                self.more[gen] = max(self.more.get(gen, 0), values["n"])
+        else:
+            if name == "stock":
+                state = values.get("state")
+                use = values.get("in_use") if isinstance(values.get("in_use"), int) else gen if state == "ready" else None
+                if use is not None and use > 0:
+                    self.in_use = use
+                    self._forget(g for g in self._reads() if g < use)
+                if state == "ready":
+                    self.ready = values
+            if name in self.last or len(self.last) < HEALTH_NAMES:
+                self.last[name] = values
+
+    def shown(self) -> tuple[list[dict], int]:
+        """(the issues to show: those of a read newer than the one in use, of the read in use, of no read; how many
+        more there were than are listed)."""
+        base = self.in_use if self.in_use is not None else -1
+        issues, more = [], 0
+        for g in sorted((g for g in self._reads() if g >= base), reverse=True) + [None]:
+            issues += self.issues.get(g, [])
+            more += self.left_out.get(g, 0) + self.more.get(g, 0)
+        return issues, more
+
+
+def scan_health_log(path: Path) -> tuple[HealthScan, os.stat_result]:
+    """The health lines of the add-on's log, and the file's size and time as it was opened. The game may be writing
+    it: only whole lines count, and only what was there when it was opened is read - all of it up to
+    HEALTH_SCAN_BYTES, of a larger log its beginning and its end, and for no longer than HEALTH_SCAN_SECONDS.
+    OSError when the file cannot be opened or read."""
+    scan = HealthScan()
+    deadline = time.monotonic() + HEALTH_SCAN_SECONDS
+    with open(path, "rb") as f:
+        st = os.fstat(f.fileno())
+        size = st.st_size
+        parts = [(0, size)]
+        if size > HEALTH_SCAN_BYTES:
+            parts = [(0, HEALTH_HEAD_BYTES), (size - (HEALTH_SCAN_BYTES - HEALTH_HEAD_BYTES), size)]
+            scan.partial = True
+        for start, end in parts:
+            f.seek(start)
+            at, carry = start, b""
+            skip = start > 0  # (a part that begins inside a line: left out up to that line's end)
+            while at < end:
+                if time.monotonic() > deadline:
+                    scan.partial = scan.stopped = True
+                    return scan, st
+                chunk = f.read(min(1 << 20, end - at))
+                if not chunk:
+                    break
+                at += len(chunk)
+                if skip:
+                    cut = chunk.find(b"\n")
+                    if cut < 0:
+                        continue
+                    chunk, skip = chunk[cut + 1:], False
+                cut = chunk.rfind(b"\n")
+                if cut < 0:
+                    carry += chunk
+                else:
+                    block, carry = carry + chunk[:cut + 1], chunk[cut + 1:]
+                    scan.lines = True
+                    if b"health: " in block:
+                        for m in _HEALTH_LINE.finditer(block):
+                            if m.end() - m.start() <= HEALTH_LINE_BYTES:
+                                scan.line(m.group(1).decode("ascii"), (m.group(2) or b"").decode("utf-8", "replace"))
+                if len(carry) > HEALTH_LINE_BYTES:  # megabytes without a line's end are no log: left out up to the next
+                    carry, skip = b"", True
+    return scan, st
+
+
+def _sentence(level: str, en: str, zh: str) -> dict:
+    return {"level": level, "en": en, "zh": zh}
+
+
+def _count(n, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def health_issue(values: dict) -> dict:
+    """One `issue` line as the page gets it: its kind and code, the mod (its folder's name, a Workshop item's number,
+    "game" for the game's own), the unit and the file it is about, how many things (None where that is no number),
+    and a sentence in English and in Chinese. No path survives in any of them."""
+    def name(key: str) -> str:
+        text = without_paths(_health_text(values.get(key, "")).strip())
+        return re.split(r"[\\/]", text.rstrip("\\/"))[-1] if key == "mod" else text
+
+    code = re.sub(r"[^a-z0-9_]", "", _health_text(values.get("code", "")).lower())[:64] or "unknown"
+    kind = values.get("kind") if values.get("kind") in HEALTH_KINDS else "other"
+    n = values.get("n") if isinstance(values.get("n"), int) and values.get("n") >= 0 else None
+    detail = without_paths(_health_text(values.get("detail", "")).strip())
+    known = ISSUE_TEXT.get(code) or (ISSUE_TEXT["gov_"] if code.startswith("gov_") else None)
+    if known:
+        en, zh = detail or known[0], known[1]
+    else:
+        en = detail or f"Something was not used or was skipped (code {code})."
+        zh = detail or f"有内容未使用或被跳过（代码 {code}）。"
+    if n is not None:  # (how many: before the sentence's full stop, where it has one)
+        en = f"{en[:-1]} (count: {n})." if en.endswith(".") else f"{en} (count: {n})"
+        zh = f"{zh[:-1]}（数量：{n}）。" if zh.endswith("。") else f"{zh}（数量：{n}）"
+    return {"kind": kind, "code": code, "mod": name("mod"), "file": name("file"), "unit": name("unit"), "n": n, "en": en, "zh": zh}
+
+
+def workshop_mod_name(dirs: list[Path], item: str) -> str:
+    """The name a Workshop item gives itself in its mod.txt ([ModMeta] name=). The add-on names such a mod by its item
+    number, which tells a player nothing: the check-up's list shows this beside it. "" when the item is in none of the
+    folders or its mod.txt gives no name; only the file's first 64 KiB are looked at."""
+    if not item.isdigit() or len(item) > 20:
+        return ""
+    for d in dirs:
+        try:
+            with open(d / item / "mod.txt", "rb") as f:
+                head = f.read(65536).decode("utf-8-sig", "replace")
+        except OSError:
+            continue
+        meta = False
+        for line in head.splitlines():
+            line = line.strip()
+            if line.startswith("["):
+                meta = line.lower() == "[modmeta]"
+            elif meta and "=" in line:
+                key, value = line.split("=", 1)
+                if key.strip().lower() == "name":
+                    return _health_text(value).strip()[:80]
+        return ""
+    return ""
+
+
+def health_summary(scan: HealthScan, issues: list[dict], more: int, *, running: bool, when: float | None, manager: str) -> list[dict]:
+    """The check-up in three to eight plain sentences: did the add-on run and which version, is this the running game
+    or the last session, what it read, what it drew, what it refused, what the graphics card would not do."""
+    def num(name: str, key: str):
+        v = scan.last.get(name, {}).get(key)
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+    def word(name: str, key: str):
+        v = scan.last.get(name, {}).get(key)
+        return v if isinstance(v, str) and v else None
+
+    out = []
+    version = health_version(scan)
+    out.append(_sentence("good", f"The Nimby3D add-on ran in the game{f' (version {version})' if version else ''}.",
+                         f"Nimby3D 插件已在游戏中运行{f'（版本 {version}）' if version else ''}。"))
+    if version and version_newer(manager, version):
+        out.append(_sentence("warn", f"That is older than this manager ({manager}): update on the Home page, then restart the game.",
+                             f"它比这个管理器（{manager}）旧：请在主页更新，然后重启游戏。"))
+    elif version and version_newer(version, manager):
+        out.append(_sentence("warn", f"That is newer than this manager ({manager}): get the newer Nimby3D, or install again from this one.",
+                             f"它比这个管理器（{manager}）新：请下载更新的 Nimby3D，或者用这个管理器重新安装。"))
+    stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(when)) if when else "?"
+    if running:
+        out.append(_sentence("info", "NIMBY Rails is running now, so these numbers are live.", "NIMBY Rails 正在运行，这些数字是实时的。"))
+    else:
+        out.append(_sentence("info", f"NIMBY Rails is not running: this is what its last session left (log written {stamp}).",
+                             f"NIMBY Rails 没有在运行：这是上一次游戏留下的记录（日志写于 {stamp}）。"))
+    # what a read that came into use found (the last `stock` line may be of a later read that is under way or failed)
+    ready = scan.ready or {}
+
+    def fact(key: str):
+        v = ready.get(key)
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+    facts = [(fact("mods"), "mod", "mods", "{} 个模组"), (fact("lists"), "unit list", "unit lists", "{} 个车辆列表"),
+             (fact("units"), "unit", "units", "{} 种车辆"), (fact("manifests"), "model pack", "model packs", "{} 个模型包"),
+             (fact("models"), "3D model in use", "3D models in use", "{} 个 3D 模型可用")]
+    facts_en = ", ".join(_count(n, one, many) for n, one, many, _ in facts if n is not None)
+    facts_zh = "，".join(text.format(n) for n, _, _, text in facts if n is not None)
+    if fact("own") is not None:
+        facts_en += ("; " if facts_en else "") + f"{_count(fact('own'), 'unit has', 'units have')} a 3D model of their own"
+        facts_zh += ("；" if facts_zh else "") + f"{fact('own')} 种车辆有自己的 3D 模型"
+    state, gen = word("stock", "state"), num("stock", "gen")
+    again_en = f" This was read number {gen} of this session (the mods are read again when they change)." if gen and gen > 1 else ""
+    again_zh = f"这是本次游戏中的第 {gen} 次读取（模组有变化时会重新读取）。" if gen and gen > 1 else ""
+    if state == "ready":
+        out.append(_sentence("good", f"The mods were read{': ' + facts_en if facts_en else ''}.{again_en}", f"模组已读取{'：' + facts_zh if facts_zh else ''}。{again_zh}"))
+    elif state == "reading":
+        en = f"The add-on is reading the mods right now{f' (read number {gen} of this session: they are read again when they change)' if gen and gen > 1 else ''}; look again in a moment."
+        zh = f"插件正在读取模组{f'（本次游戏中的第 {gen} 次读取：模组有变化时会重新读取）' if gen and gen > 1 else ''}，请稍后再看。"
+        if scan.ready:
+            en += f" Until it has, what was read before stays in use{': ' + facts_en if facts_en else ''}."
+            zh += f"在读完之前，继续使用之前读到的内容{'：' + facts_zh if facts_zh else ''}。"
+        out.append(_sentence("info", en, zh))
+    elif state == "failed" and scan.ready:
+        out.append(_sentence("bad", f"The add-on could not read the mods again (out of memory, or an error), so what was read before stays in use{': ' + facts_en if facts_en else ''}.",
+                             f"插件重新读取模组失败（内存不足或出错），所以继续使用之前读到的内容{'：' + facts_zh if facts_zh else ''}。"))
+    elif state == "failed":
+        out.append(_sentence("bad", "The add-on could not read the mods (out of memory, or an error): no train is told apart this time, so every car is drawn with the generic model.",
+                             "插件没能读取模组（内存不足或出错）：这次无法区分各种列车，所有车厢都用通用模型绘制。"))
+    elif state == "off":
+        out.append(_sentence("info", "Train models are switched off in the add-on's settings (trains=0), so the mods are not read.",
+                             "插件设置里关闭了列车模型（trains=0），所以不读取模组。"))
+    else:
+        out.append(_sentence("info", "The add-on has not said yet what it read from the mods.", "插件还没有报告从模组里读到了什么。"))
+    cars = num("draw", "cars")
+    if cars:
+        own, generic, unassigned = num("draw", "own"), num("draw", "generic"), num("draw", "unassigned")
+        en = f"Of {_count(cars, 'train car', 'train cars')} drawn"
+        zh = f"画出的 {cars} 节车厢中"
+        if own is not None:
+            en += f", {own} use their own 3D model"
+            zh += f"，{own} 节用的是自己的 3D 模型"
+        if generic is not None:
+            en += f"{' and' if own is not None else ','} {generic} the generic one"
+            zh += f"，{generic} 节用的是通用模型"
+        # (a car whose unit is not known yet is drawn with the generic model: never more of them than generic cars)
+        unassigned = min(unassigned or 0, generic or 0)
+        if unassigned:
+            en += f" ({unassigned} of those because their unit is not known yet)"
+            zh += f"（其中 {unassigned} 节是因为还不知道它是哪种车辆）"
+        # (of the models on the graphics card, those drawn with their textures: an add-on before textures says nothing of it)
+        textured = num("draw", "textured")
+        if textured:
+            en += f"; {_count(textured, 'model is', 'models are')} drawn with textures"
+            zh += f"；有 {textured} 个模型带贴图显示"
+        out.append(_sentence("good" if own or not generic else "info", en + ".", zh + "。"))
+    elif cars == 0:
+        out.append(_sentence("info", "No train cars were in the picture when the add-on last counted.", "插件上次统计时，画面里没有车厢。"))
+    elif not num("view", "opened"):
+        out.append(_sentence("info", "The 3D view has not been opened in this session, so no trains were drawn yet.", "这次游戏还没有打开过 3D 视图，所以还没有画过列车。"))
+    total = len(issues) + more
+    refused = fact("refused") if scan.ready else num("stock", "refused")
+    if total:
+        kinds = [("list", "with unit lists", "车辆列表 {} 项"), ("manifest", "with model packs", "模型包 {} 项"), ("model", "with models", "模型 {} 项"),
+                 ("limit", "limits reached", "达到上限 {} 项"), ("gpu", "on the graphics card", "显卡 {} 项"), ("other", "other", "其他 {} 项")]
+        counts = {k: sum(1 for i in issues if i["kind"] == k) for k, _, _ in kinds}
+        en = ", ".join(f"{counts[k]} {text}" for k, text, _ in kinds if counts[k])
+        zh = "，".join(text.format(counts[k]) for k, _, text in kinds if counts[k])
+        out.append(_sentence("bad" if counts["gpu"] else "warn",
+                             f"{_count(total, 'thing was', 'things were')} refused, skipped or cut by a limit ({en}{', and more' if more else ''}): see the list.",
+                             f"有 {total} 项内容被拒绝、跳过或因上限被截断（{zh}{'，以及更多' if more else ''}）：详见列表。"))
+    elif refused:
+        out.append(_sentence("warn", f"{_count(refused, 'model pack or model was', 'model packs or models were')} refused; the log does not say which.",
+                             f"有 {refused} 个模型包或模型被拒绝，但日志没有说明是哪些。"))
+    elif state == "ready":
+        out.append(_sentence("good", "Nothing was refused: every list and model pack that was found is in use.", "没有任何内容被拒绝：找到的列表和模型包都已使用。"))
+    if num("gfx", "own_models") == 0:
+        why = word("gfx", "why")
+        if why == "card":
+            out.append(_sentence("bad", "This graphics card cannot take what vehicles' own 3D models need, so every train is drawn with the generic model.",
+                                 "这块显卡无法满足车辆自带 3D 模型的需要，所以所有列车都用通用模型绘制。"))
+        elif why == "setting":
+            out.append(_sentence("info", "Vehicles' own 3D models are switched off in the add-on's settings (vehicle_models=0).",
+                                 "插件设置里关闭了车辆自带的 3D 模型（vehicle_models=0）。"))
+        else:
+            out.append(_sentence("warn", f"Vehicles' own 3D models are not drawn{f' (reason: {why})' if why else ''}.",
+                                 f"车辆自带的 3D 模型没有绘制{f'（原因：{why}）' if why else ''}。"))
+    if scan.partial:
+        out.append(_sentence("info", "The log is very large: only its beginning and its end were read, so some numbers may be missing.",
+                             "日志非常大：只读取了开头和结尾，所以有些数字可能缺失。"))
+    return out[:8]
+
+
+def health_version(scan: HealthScan) -> str | None:
+    """The add-on's version as its `addon` line gives it."""
+    v = scan.last.get("addon", {}).get("version")
+    v = re.sub(r"[^0-9A-Za-z.+_-]", "", str(v))[:32] if isinstance(v, (str, int, float)) and not isinstance(v, bool) else ""
+    return v or None
+
+
+def health_report(state: str, summary: list[dict], *, version: str | None, when: float | None, running: bool, numbers: dict,
+                  issues: list[dict], more: int) -> str:
+    """The check-up as plain English text for a bug report: nothing of the person in it (no user name, no path)."""
+    stamp = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(when)) if when else "none"
+    lines = ["Nimby3D check-up", f"manager {APP_VERSION}; add-on {version or 'unknown'}",
+             f"state: {state}; game running: {'yes' if running else 'no'}; log written: {stamp}", "", "Summary"]
+    lines += [f"- [{s['level']}] {s['en']}" for s in summary]
+    if numbers:
+        lines += ["", "Numbers"]
+        for name, values in numbers.items():
+            lines.append(f"{name}: " + " ".join(f'{k}="{v}"' if isinstance(v, str) and (not v or " " in v) else f"{k}={v}" for k, v in values.items()))
+    if issues or more:
+        lines += ["", f"Issues ({len(issues)} listed" + (f", {more} more not listed" if more else "") + ")"]
+        for i in issues:
+            about = "".join(f" {key}={i[key]}" for key in ("mod", "unit", "file") if i[key])
+            lines.append(f"- {i['kind']}/{i['code']}{about}: {i['en']}")
+    return without_person("\n".join(lines))
+
+
 # ---------------------------------------------------------------- the API the page calls
 
 class Api:
     """Every public method is callable from the page: through pywebview's js_api in the window, or as
     POST /api/<name> {"args": [...]} with the session token in browser mode. Each returns a dict
     with "ok"; long operations return at once and report through events()."""
+
+    # the settings the page itself reads (hello) and changes (set_pref)
+    PREFS = ("lang", "theme", "log_open", "log_tab", "skin", "check_updates", "update_later")
 
     def __init__(self, settings: Settings, mode: str, dry_shell: bool = False):
         self._settings = settings
@@ -431,6 +1105,9 @@ class Api:
         self._trains_lock = threading.Lock()
         self._trains_api = None
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="n3d-page")
+        self._update_lock = threading.Lock()           # one question to GitHub at a time
+        self._update_unsaved: dict | None = None       # its last answer, when the manager's folder would not keep it
+        self._health_memo: tuple | None = None         # the add-on's log as last read: (path, size, time), its health lines
 
     # ------------------------------------------------ internals
     def _lang(self) -> str:
@@ -570,6 +1247,8 @@ class Api:
             if not res:
                 return None
             return res[0] if isinstance(res, (list, tuple)) else str(res)
+        if self._dry or no_shell():
+            raise core.InstallError("no_dialog", "no file dialog while nothing may be shown (N3D_NO_SHELL)")
         import dialogs
         if kind == "folder":
             return dialogs.pick_folder(title, initial)
@@ -661,7 +1340,7 @@ class Api:
     # ------------------------------------------------ public: state
     def hello(self) -> dict:
         return {"ok": True, "version": APP_VERSION, "mode": self._mode, "default_lang": system_lang(), "system_lang": system_lang(),
-                "prefs": {k: self._settings.get(k) for k in ("lang", "theme", "log_open", "log_tab", "skin")}, "seq": self._events.seq,
+                "prefs": {k: self._settings.get(k) for k in self.PREFS}, "seq": self._events.seq,
                 "skin_pictures": self._skin_pictures()}
 
     def status(self) -> dict:
@@ -688,13 +1367,178 @@ class Api:
         return {"ok": True, **self._events.since(since, timeout)}
 
     def set_pref(self, key, value) -> dict:
-        if key not in ("lang", "theme", "log_open", "log_tab", "skin"):
+        if key not in self.PREFS:
             return _refusal("bad_pref", "unknown setting {key}", key=str(key))
         try:
             self._settings.set(key, value)
         except ValueError as ex:
             return _refusal("bad_pref", str(ex), key=str(key))
         return {"ok": True}
+
+    # ------------------------------------------------ public: is there a newer version
+    def update_check(self, force=False) -> dict:
+        """Whether a newer Nimby3D has been released (GitHub's latest release of the project against this manager's
+        own version). The page calls this once it is up: the call may wait for the network, for UPDATE_TIMEOUT
+        seconds and a little, on the thread of this call alone. An answer is kept in the manager's folder and reused
+        for 12 hours, a failure for one; force asks again, though not more than once a minute.
+
+        "enabled" is the check_updates preference: when it is off nothing is asked and nothing is said but "current".
+        "latest", "newer", "url" and "notes" are those of the last answer that came, also when a later try failed
+        ("error": offline, rate_limited or bad_reply, and "checked": when that try was)."""
+        reply = {"ok": True, "enabled": bool(self._settings.get("check_updates")), "current": APP_VERSION, "latest": None, "newer": False,
+                 "url": None, "notes": "", "checked": None, "error": None}
+        if not reply["enabled"]:
+            return reply
+        try:
+            with self._update_lock:
+                rec = self._update_record(bool(force))
+        except Exception:  # noqa: BLE001 - the page gets an answer whatever happens
+            traceback.print_exc()
+            rec = {"checked": None, "error": "bad_reply", "latest": None, "tag": None, "notes": ""}
+        if rec is not None:
+            reply.update(checked=rec["checked"], error=rec["error"])
+            if rec["latest"]:
+                tag = rec["tag"] if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", rec["tag"] or "") else "v" + rec["latest"]
+                reply.update(latest=rec["latest"], newer=version_newer(rec["latest"], APP_VERSION), url=RELEASE_PAGE + tag, notes=rec["notes"])
+        return reply
+
+    def _update_record(self, force: bool) -> dict | None:
+        """The last answer if it is new enough, else a new one (asked for now, and kept). None when there is none and
+        none may be asked for: with N3D_NO_SHELL (tests) only an address given in N3D_UPDATE_URL is ever asked."""
+        path = self._state / UPDATE_CACHE
+        rec = read_update_cache(path)
+        unsaved = self._update_unsaved
+        if unsaved is not None and (rec is None or rec["checked"] < unsaved["checked"]):
+            rec = unsaved
+        if rec is not None:
+            keep = UPDATE_FORCE_GAP if force else UPDATE_KEEP_FAILED if rec["error"] else UPDATE_KEEP_GOOD
+            if 0 <= time.time() - rec["checked"] < keep:
+                return rec
+        url = os.environ.get("N3D_UPDATE_URL") or (None if no_shell() else RELEASES_API)
+        if not url:
+            return rec
+        error, found = latest_release(url, UPDATE_TIMEOUT)
+        new = {"checked": int(time.time()), "error": error, "latest": None, "tag": None, "notes": ""}
+        if found is not None:
+            new.update(found)
+        elif rec is not None and rec["latest"]:  # what the last good answer said stays known
+            new.update(latest=rec["latest"], tag=rec["tag"], notes=rec["notes"])
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            nini.write_atomic(path, json.dumps(new, indent=1, ensure_ascii=False).encode("utf-8"))
+            self._update_unsaved = None
+        except OSError:  # (kept here instead, while this manager runs: GitHub is asked no more often for that)
+            self._update_unsaved = new
+        return new
+
+    # ------------------------------------------------ public: the check-up
+    def health(self) -> dict:
+        """The check-up: what the add-on's log in the game folder says of the game's last session, or of the running
+        one - did the add-on run, what it read from the mods, what it drew, what it refused and why.
+
+        "state": no_game (no game folder), no_log (no log there, an empty one, or one that cannot be read:
+        "unreadable"), old_addon (a log without a health line: an add-on from before it wrote them) or ok.
+        "when": the log's time of writing; "running": the game runs now; "version": the add-on's;
+        "summary": sentences [{"level": good|info|warn|bad, "en", "zh"}]; "numbers": for each name of a health line
+        its last line's values, and "stock_in_use": those of the read of the mods that is in use (the last `stock`
+        line can be of a later read, under way or failed; None when none came into use); "issues": what was refused,
+        skipped or cut, each with a sentence in both languages, and "issues_more": how many more there were than are
+        listed; "partial": the log was too large to read all of; "text": all of it as plain English text for a bug
+        report, without the user's name and without paths."""
+        try:
+            return self._health()
+        except Exception as ex:  # noqa: BLE001
+            return _err(ex)
+
+    def _health(self) -> dict:
+        def reply(state, summary, *, when=None, running=False, version=None, numbers=None, in_use=None, issues=None, more=0, partial=False,
+                  unreadable=False):
+            numbers, issues = numbers or {}, issues or []
+            when = int(when) if when else None
+            return {"ok": True, "state": state, "when": when, "running": running, "version": version, "summary": summary,
+                    "numbers": numbers, "stock_in_use": in_use, "issues": issues, "issues_more": more, "partial": partial, "unreadable": unreadable,
+                    "text": health_report(state, summary, version=version, when=when, running=running, numbers=numbers, issues=issues, more=more)}
+
+        game = self._game_or_none()
+        if game is None:
+            return reply("no_game", [
+                _sentence("info", "No NIMBY Rails game folder is known, so there is nothing to check.", "还没有找到 NIMBY Rails 的游戏文件夹，所以无法体检。"),
+                _sentence("info", "Choose the game folder on the Home page first.", "请先在主页选择游戏文件夹。")])
+        running = self._running(game)
+        path = game / HEALTH_LOG
+        scan = when = None
+        unreadable = False
+        for attempt in range(3):  # (the game may be replacing the log this very moment)
+            try:
+                st = path.stat()
+                key = (os.path.normcase(str(path)), st.st_size, st.st_mtime_ns)
+                memo = self._health_memo
+                if memo is not None and memo[0] == key:
+                    scan, when = memo[1], memo[2]
+                else:
+                    scan, st = scan_health_log(path)
+                    when = st.st_mtime
+                    if not scan.stopped:  # (read as far as it is ever read: good until the log changes)
+                        self._health_memo = ((os.path.normcase(str(path)), st.st_size, st.st_mtime_ns), scan, when)
+                unreadable = False
+                break
+            except FileNotFoundError:
+                unreadable = False
+                break
+            except OSError:
+                unreadable = True
+                time.sleep(0.05)
+        if scan is not None and scan.stopped and not scan.lines:  # (not one line in the time there was: the disk, not the log)
+            scan, unreadable = None, True
+        if scan is None or not scan.lines:
+            installed = (game / "nimby3d.addon64").exists()
+            if unreadable:
+                summary = [_sentence("warn", "The add-on's log is there but cannot be read just now (another program may be holding it).",
+                                     "插件的日志存在，但现在无法读取（可能被其他程序占用）。"),
+                           _sentence("info", "Try again in a moment.", "请稍后再试。")]
+            elif scan is not None:
+                summary = [_sentence("info", "The add-on's log is empty: the game is probably just starting.", "插件的日志是空的：游戏可能刚刚启动。"),
+                           _sentence("info", "Try again in a moment.", "请稍后再试。")]
+            elif installed and running:
+                summary = [_sentence("warn", "NIMBY Rails is running, but the add-on has written no log: it was probably installed after the game started.",
+                                     "NIMBY Rails 正在运行，但插件没有写日志：很可能是在游戏启动之后才安装的。"),
+                           _sentence("info", "Restart the game to run it with Nimby3D.", "重启游戏后 Nimby3D 才会生效。")]
+            elif installed:
+                summary = [_sentence("info", "The add-on has not written a log in the game folder yet.", "游戏文件夹里还没有插件的日志。"),
+                           _sentence("info", "Start NIMBY Rails once: the add-on writes its log as the game starts.", "请启动一次 NIMBY Rails：插件会在游戏启动时写下日志。")]
+            elif (game / ("nimby3d.addon64" + core.DISABLED_SUFFIX)).exists():
+                summary = [_sentence("info", "There is no log of the add-on in the game folder.", "游戏文件夹里没有插件的日志。"),
+                           _sentence("info", "Nimby3D is turned off there, so the game starts without it: turn it on again on the Home page.",
+                                     "Nimby3D 在这里处于停用状态，游戏启动时不会加载它：请在主页重新启用。")]
+            else:
+                summary = [_sentence("info", "There is no log of the add-on in the game folder.", "游戏文件夹里没有插件的日志。"),
+                           _sentence("warn", "Nimby3D is not installed in this game folder: install it on the Home page, then start the game.",
+                                     "这个游戏文件夹里还没有安装 Nimby3D：请先在主页安装，然后启动游戏。")]
+            return reply("no_log", summary, when=when if scan is not None else None, running=running, unreadable=unreadable)
+        if scan.count == 0:
+            stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(when))
+            return reply("old_addon", [
+                _sentence("warn", "The add-on in the game folder is an older one that does not report its state yet.", "游戏文件夹里的插件版本较旧，还不会报告自己的状态。"),
+                _sentence("info", "Update on the Home page, then start the game again: the check-up works from then on.", "请在主页更新，然后重新启动游戏，之后就可以体检了。"),
+                _sentence("info", "NIMBY Rails is running now with that add-on." if running else f"Its log was written {stamp}.",
+                          "NIMBY Rails 正在用这个插件运行。" if running else f"它的日志写于 {stamp}。")],
+                when=when, running=running, partial=scan.partial)
+        raw, more = scan.shown()
+        issues = [health_issue(v) for v in raw]
+        names: dict[str, str] = {}  # a Workshop item's own name beside its number (looked up once per item)
+        folders = workshop_dirs(game) if any(i["mod"].isdigit() for i in issues) else []
+        for i in issues:
+            if i["mod"].isdigit():
+                if i["mod"] not in names:
+                    names[i["mod"]] = workshop_mod_name(folders, i["mod"])
+                i["mod_name"] = names[i["mod"]]
+        def clean(values: dict) -> dict:
+            return {k: without_paths(v) if isinstance(v, str) else v for k, v in values.items()}
+
+        numbers = {name: clean(values) for name, values in scan.last.items()}
+        summary = health_summary(scan, issues, more, running=running, when=when, manager=APP_VERSION)
+        return reply("ok", summary, when=when, running=running, version=health_version(scan), numbers=numbers,
+                     in_use=clean(scan.ready) if scan.ready else None, issues=issues, more=more, partial=scan.partial)
 
     # ------------------------------------------------ public: the skins' own pictures (in the state folder)
     def _skin_dir(self) -> Path:
@@ -1074,6 +1918,8 @@ class Api:
                 if not res:
                     return {"ok": True, "path": None}
                 return {"ok": True, "path": res[0] if isinstance(res, (list, tuple)) else str(res)}
+            if self._dry or no_shell():
+                return _refusal("no_dialog", "no file dialog while nothing may be shown (N3D_NO_SHELL)")
             path = dialogs.save_file(title, clean, name) if save else dialogs.open_file(title, clean, None)
             return {"ok": True, "path": path or None}
         except Exception as ex:  # noqa: BLE001
@@ -1093,6 +1939,8 @@ class Api:
                 if not res:
                     return {"ok": True, "path": None}
                 return {"ok": True, "path": res[0] if isinstance(res, (list, tuple)) else str(res)}
+            if self._dry or no_shell():
+                return _refusal("no_dialog", "no file dialog while nothing may be shown (N3D_NO_SHELL)")
             import dialogs
             return {"ok": True, "path": dialogs.pick_folder(str(title or ""), None) or None}
         except Exception as ex:  # noqa: BLE001
@@ -1419,9 +2267,25 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, self._dumps(obj), "application/json; charset=utf-8")
 
     def _refuse(self, code: int, obj) -> None:
-        """An answer before the request's body was read: the connection is closed after it (a browser reuses its
-        connections, across its tabs too: what is left of the body would be read as the next request)."""
+        """An answer to a request whose body is not wanted: the connection is closed after it (a browser reuses its
+        connections, across its tabs too: what is left of the body would be read as the next request). The body is
+        read and thrown away first: Windows resets a connection that is closed with data unread, and the caller
+        would now and then see a broken connection in place of the answer. For a few seconds at most, and not a
+        body larger than any call may send."""
         self.close_connection = True
+        try:
+            left = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            left = 0
+        if 0 < left <= MAX_PAGE_BODY:
+            with contextlib.suppress(OSError, ValueError):
+                self.connection.settimeout(2.0)
+                deadline = time.monotonic() + 5.0
+                while left > 0 and time.monotonic() < deadline:
+                    chunk = self.rfile.read1(min(left, 1 << 16))
+                    if not chunk:
+                        break
+                    left -= len(chunk)
         self._send(code, self._dumps(obj), "application/json; charset=utf-8", {"Connection": "close"})
 
     def do_GET(self):
@@ -1463,12 +2327,6 @@ class Handler(BaseHTTPRequestHandler):
         if length < 0:  # (a negative length would be read as "until the connection ends")
             return self._refuse(400, {"ok": False, "error": "bad_request"})
         if length > (MAX_PAGE_BODY if page else MAX_BODY):
-            left = length if length <= MAX_PAGE_BODY else 0  # (read what was sent, so the caller sees the answer)
-            while left > 0:
-                chunk = self.rfile.read(min(left, 1 << 20))
-                if not chunk:
-                    break
-                left -= len(chunk)
             return self._refuse(413, {"ok": False, "error": "too_large"})
         try:
             body = json.loads(self.rfile.read(length) or b"{}") if length else {}
@@ -1492,6 +2350,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def open_browser(url: str) -> str:
+    """The page in an Edge app window, else in the default browser; what was started ("dry": nothing, N3D_NO_SHELL)."""
+    if no_shell():
+        return "dry"
     for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")):
         if not base:
             continue
@@ -1708,8 +2569,9 @@ class WindowGuard:
 
 
 def run_window(api: Api, theme: str) -> bool:
-    """The page in a pywebview window. False when pywebview or WebView2 is missing (then the browser takes over)."""
-    if os.environ.get("N3D_FORCE_BROWSER") or not webview2_available():
+    """The page in a pywebview window. False when pywebview or WebView2 is missing (then the browser takes over),
+    and with N3D_NO_SHELL (no window then, and no browser either: only the local server)."""
+    if no_shell() or os.environ.get("N3D_FORCE_BROWSER") or not webview2_available():
         return False
     os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
                           "--disable-background-timer-throttling --disable-renderer-backgrounding --disk-cache-size=1")
@@ -1764,6 +2626,9 @@ def first_instance() -> bool:
 
 
 def show_running_instance(state: Path) -> None:
+    """Bring the manager that is already running to the front: its window, else its page in the browser again."""
+    if no_shell():
+        return
     try:
         user = ctypes.windll.user32
         hwnd = user.FindWindowW(None, "Nimby3D")
@@ -1820,7 +2685,9 @@ def main() -> int:
     state = core.state_dir()
     quiet_output(state)
     unblock_tree(PROJECT)
-    if not args.headless and not first_instance():
+    # (with N3D_NO_SHELL this is a test's manager with a state folder of its own: the player's, should it be running,
+    # is neither asked nor brought to the front)
+    if not args.headless and not no_shell() and not first_instance():
         show_running_instance(state)
         return 0
     settings = Settings(state / "settings.json")
@@ -1844,6 +2711,7 @@ def main() -> int:
             print(json.dumps({"url": url, "token": token, "port": port, "pid": os.getpid()}), flush=True)
         else:
             with contextlib.suppress(OSError):
+                state.mkdir(parents=True, exist_ok=True)  # (a first start: nothing has been kept there yet)
                 (state / "server.json").write_text(json.dumps({"url": url, "pid": os.getpid()}), "utf-8")
             open_browser(url)
         idle = args.idle_exit if args.idle_exit is not None else (None if mode == "headless" else 120.0)

@@ -1,0 +1,71 @@
+# Makes the ZIP a player downloads. The add-on is compiled here from this repository's source, tested, and packed with
+# the rest of the package (tools/release_zip.py). The ZIP is kept with the run; for a tag a DRAFT release is made with
+# it, which a person reads over and publishes. Nothing is published by this workflow itself.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  zip:
+    runs-on: windows-latest
+    permissions:
+      contents: write # the draft release (a tag only)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Compiler (Zig's clang, from PyPI)
+        run: python -m pip install ziglang==0.16.0
+      - name: Build and test the native part
+        run: python build.py --test
+      - name: Test the train editor
+        run: |
+          python tests/test_trains.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests/test_textures.py
+      - name: Test station board icons
+        run: python tests/test_station_icons.py
+      - name: Test the manager (the installer and the pages' backend, on made-up folders)
+        run: |
+          python tests/test_install.py --quick
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests/test_manager_pages.py
+      - name: Test the page's own functions
+        run: node tests/ui/helpers_test.js
+      - name: Pack
+        id: pack
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          if ($env:TAG) { python tools/release_zip.py --built build --out dist --tag $env:TAG }
+          else { python tools/release_zip.py --built build --out dist }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: The ZIP starts by itself (its own Python and files, a made-up game folder)
+        run: python tools/release_zip.py --try (Get-ChildItem dist/*.zip).FullName
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nimby3D-${{ steps.pack.outputs.version }}-win64
+          path: dist/*.zip
+          if-no-files-found: error
+      - name: Draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.pack.outputs.version }}
+          SHA256: ${{ steps.pack.outputs.sha256 }}
+        run: |
+          $zip = (Get-ChildItem dist/*.zip).FullName
+          $draft = gh release view $env:TAG --json isDraft --jq .isDraft 2>$null
+          $exists = $LASTEXITCODE -eq 0
+          if ($exists -and "$draft".Trim() -ne "true") { Write-Host "::error::a published release $env:TAG is already there: its files are not replaced"; exit 1 }
+          if ($exists) { gh release upload $env:TAG $zip --clobber }
+          else { gh release create $env:TAG $zip --draft --verify-tag --title "Nimby3D $env:VERSION" --notes "Built from this tag by the release workflow. SHA-256 of the ZIP: $env:SHA256" }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

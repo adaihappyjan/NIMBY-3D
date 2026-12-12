@@ -19,7 +19,7 @@
 // OpenGL 1.1 and WGL, from the system's opengl32.dll: looked up when the first context is opened
 // instead of imported, so that nothing of OpenGL is loaded into the game unless a shader pack is
 // used (the add-on is a Direct3D 11 renderer otherwise).
-#define N3D_IRIS_GL11_FUNCS(X) X(glAlphaFunc) X(glBindTexture) X(glColorPointer) X(glDeleteTextures) X(glDepthFunc) X(glDepthMask) X(glDisable) X(glDrawArrays) X(glDrawElements) X(glEnable) X(glEnableClientState) X(glFinish) X(glFlush) X(glGenTextures) X(glGetError) X(glGetIntegerv) X(glGetString) X(glLoadIdentity) X(glLoadMatrixf) X(glMatrixMode) X(glNormalPointer) X(glPixelStorei) X(glReadBuffer) X(glReadPixels) X(glTexCoordPointer) X(glTexImage1D) X(glTexImage2D) X(glTexParameterfv) X(glTexParameteri) X(glVertexPointer) X(glViewport) X(wglCreateContext) X(wglDeleteContext) X(wglGetProcAddress) X(wglMakeCurrent) X(wglGetCurrentContext) X(wglGetCurrentDC)
+#define N3D_IRIS_GL11_FUNCS(X) X(glAlphaFunc) X(glBindTexture) X(glColorPointer) X(glDeleteTextures) X(glDepthFunc) X(glDepthMask) X(glDisable) X(glDrawArrays) X(glDrawElements) X(glEnable) X(glEnableClientState) X(glFinish) X(glFlush) X(glGenTextures) X(glGetError) X(glGetIntegerv) X(glGetString) X(glLoadIdentity) X(glLoadMatrixf) X(glMatrixMode) X(glNormalPointer) X(glPixelStorei) X(glReadBuffer) X(glReadPixels) X(glTexCoordPointer) X(glTexImage1D) X(glTexImage2D) X(glTexSubImage2D) X(glTexParameterfv) X(glTexParameteri) X(glVertexPointer) X(glViewport) X(wglCreateContext) X(wglDeleteContext) X(wglGetProcAddress) X(wglMakeCurrent) X(wglGetCurrentContext) X(wglGetCurrentDC)
 #define N3D_IRIS_GL11_DECLARE(name) inline decltype(&::name) n3d_##name = nullptr;
 N3D_IRIS_GL11_FUNCS(N3D_IRIS_GL11_DECLARE)
 #undef N3D_IRIS_GL11_DECLARE
@@ -50,6 +50,7 @@ N3D_IRIS_GL11_FUNCS(N3D_IRIS_GL11_DECLARE)
 #define glTexCoordPointer n3d_glTexCoordPointer
 #define glTexImage1D n3d_glTexImage1D
 #define glTexImage2D n3d_glTexImage2D
+#define glTexSubImage2D n3d_glTexSubImage2D
 #define glTexParameterfv n3d_glTexParameterfv
 #define glTexParameteri n3d_glTexParameteri
 #define glVertexPointer n3d_glVertexPointer

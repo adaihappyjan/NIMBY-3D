@@ -388,14 +388,6 @@ public:
 		s += "n3d-units " + std::to_string(kUnitsFileVersion) + "\n";
 		std::vector<std::pair<uint64_t, const HashEntry *>> list;
 		std::unordered_set<uint64_t> written;
-		// (a name with a tab or another control character in it cannot be a field of a line: not written,
-		// and learnt again next time)
-		const auto can_be_written = [](const std::string &name) {
-			for (char c : name)
-				if (uint8_t(c) < 32 || c == 127)
-					return false;
-			return true;
-		};
 		for (const auto &kv : entries)
 			if (kv.second.sure >= kHashVerified && unit_ok(rs, kv.second.unit) && can_be_written(unit_name(rs, kv.second.unit)))
 			{
@@ -404,11 +396,7 @@ public:
 			}
 		std::sort(list.begin(), list.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
 		for (const auto &kv : list)
-		{
-			char rest[96];
-			snprintf(rest, sizeof(rest), "\tfrom=%s\tsure=%d\tseen=%u\n", hash_from::name(kv.second->from), int(kv.second->sure), unsigned(kv.second->seen));
-			s += hex(kv.first) + "\t" + unit_name(rs, kv.second->unit) + rest;
-		}
+			s += file_line(kv.first, *kv.second, unit_name(rs, kv.second->unit)) + "\n";
 		// the lines of the file read that were not understood now, as they were (a hash written
 		// above again, learnt anew this session, is not written twice)
 		for (const KeptLine &k : kept_)
@@ -515,6 +503,61 @@ public:
 		return rep;
 	}
 
+	// The lists were read again while the game runs and came out different (stock_reload.h): unit u of
+	// the lists as they were (`was`) is unit now_of_was[u] of those there are now (`now`), -1 if it is
+	// gone. What is verified stays, as the file would have kept it over a restart of the game: of a unit
+	// still there under its number now; of a unit that is gone as a line of the file, written back as it
+	// is (its mod may come back); and a line kept so before, whose unit is there now, is a verified hash
+	// again. What was only the session's - told by the compositions and the lengths of the lists as they
+	// were - is dropped with what was refused, and learnt anew from the lists as they are. (An older
+	// file's hints, never given to a car, stay hints where their unit is still there.)
+	// Returns how many verified hashes are kept for units of `now`.
+	int restock(const RollingStock &was, const RollingStock &now, const std::vector<int32_t> &now_of_was)
+	{
+		std::unordered_map<uint64_t, HashEntry> stay;
+		std::unordered_set<uint64_t> told;
+		std::string text = "n3d-units " + std::to_string(kUnitsFileVersion) + "\n";
+		for (const auto &kv : entries)
+		{
+			const HashEntry &e = kv.second;
+			if (!unit_ok(was, e.unit))
+				continue;
+			const int32_t u = size_t(e.unit) < now_of_was.size() ? now_of_was[size_t(e.unit)] : -1;
+			if (e.sure < kHashVerified)
+			{
+				if (e.from == hash_from::old_file && unit_ok(now, u))
+				{
+					HashEntry k;
+					k.unit = u;
+					k.from = hash_from::old_file;
+					k.sure = uint8_t(kHashHint);
+					stay.emplace(kv.first, std::move(k));
+				}
+				continue;
+			}
+			told.insert(kv.first);
+			if (unit_ok(now, u))
+			{
+				HashEntry k = e;
+				k.unit = u;
+				k.fit = 0;
+				k.votes.clear();
+				stay.emplace(kv.first, std::move(k));
+			}
+			else if (can_be_written(unit_name(was, e.unit)))
+				text += file_line(kv.first, e, unit_name(was, e.unit)) + "\n";
+		}
+		for (const KeptLine &k : kept_)
+			if (!(k.has_hash && told.count(k.hash)))
+				text += k.text + "\n";
+		const bool was_dirty = dirty;
+		entries = std::move(stay);
+		refused_.clear();
+		load_text(text, now); // (the lines: kept again, or of a unit that is there now; every verified hash claims its unit)
+		dirty = was_dirty;
+		return int(count(kHashVerified));
+	}
+
 private:
 	uint32_t fits_ = 0;
 	std::unordered_map<uint64_t, std::unordered_set<int32_t>> refused_; // hash -> units it was revoked as (not told so again)
@@ -525,6 +568,23 @@ private:
 		std::string text;
 	};
 	std::vector<KeptLine> kept_; // lines of the file read not understood now, written back as they were
+
+	// (a name with a tab or another control character in it cannot be a field of a line: not written,
+	// and learnt again next time)
+	static bool can_be_written(const std::string &name)
+	{
+		for (char c : name)
+			if (uint8_t(c) < 32 || c == 127)
+				return false;
+		return true;
+	}
+	// A verified hash as a line of the file (without its end): the unit by its name.
+	static std::string file_line(uint64_t h, const HashEntry &e, const std::string &name)
+	{
+		char rest[96];
+		snprintf(rest, sizeof(rest), "\tfrom=%s\tsure=%d\tseen=%u", hash_from::name(e.from), int(e.sure), unsigned(e.seen));
+		return hex(h) + "\t" + name + rest;
+	}
 
 	// A line of the file: its hash, the unit's name, and the words after it.
 	struct FileLine

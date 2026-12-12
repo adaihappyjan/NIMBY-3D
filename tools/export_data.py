@@ -17,14 +17,34 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "vendor"))  # the save reader (tools/vendor/README.txt)
 sys.path.insert(0, str(HERE))
 import toolkit_savereader as sr  # noqa: E402
+import station_icons  # noqa: E402
 from toolkit_coordedit import lonlat_to_mercator  # noqa: E402
 
 WORLD = 2 * math.pi * 6378137.0
 
 
+def read_stations(raw: bytes, header: bytes):
+    """The save's stations, in the order the platforms number them, and the icons the save gives
+    them: (stations, {station id: icon reference} or None).
+
+    Saves of NIMBY Rails 1.20 are read from the game's own table of stations (station_icons.py),
+    which is also what says which icon a station has. Any other save, and a 1.20 save that reader
+    does not make sense of, is read the way saves were read before: None for the icons, and the
+    boards carry names alone. Whatever goes wrong in the new reader, the save is still exported."""
+    try:
+        rows, direct = station_icons.stations(raw, header)
+    except Exception as error:  # noqa: BLE001 (the icons are an extra: they never stop an export)
+        print(f"Station table not read ({type(error).__name__}: {error}); read the older way", file=sys.stderr)
+        rows = None
+    if not rows:
+        return sr.read_stations_from_raw(raw), None
+    return rows, direct
+
+
 def read_save(save: Path):
-    raw = sr.Zstd().decompress(sr.split_save(save)[1])
-    stations = [lonlat_to_mercator(s.lon, s.lat) for s in sr.read_stations_from_raw(raw)]
+    header, frame, _ = sr.split_save(save)
+    raw = sr.Zstd().decompress(frame)
+    stations = [lonlat_to_mercator(s.lon, s.lat) for s in read_stations(raw, header)[0]]
     nodes = [lonlat_to_mercator(n.lon, n.lat) for n in sr.read_track_nodes(raw, include_planned=False).values()]
     return stations, nodes
 
@@ -49,7 +69,7 @@ def export(save: Path, out: Path) -> tuple[int, int]:
     return len(stations), len(nodes)
 
 
-def read_platforms(raw: bytes, nodes: dict) -> list[tuple[int, int, int]]:
+def read_platforms(raw: bytes, nodes: dict, stations=None) -> list[tuple[int, int, int]]:
     """Platform edges as (track id, track id, station number).
 
     A station record lists its platform tracks after its name: `<flag> <b1> <b2> <count>` and
@@ -58,7 +78,9 @@ def read_platforms(raw: bytes, nodes: dict) -> list[tuple[int, int, int]]:
     from toolkit_coordedit import _try_uvarint
 
     out = []
-    for number, st in enumerate(sr.read_stations_from_raw(raw)):
+    if stations is None:
+        stations = sr.read_stations_from_raw(raw)
+    for number, st in enumerate(stations):
         r = _try_uvarint(raw, st.coord_off + 16)
         if not r:
             continue
@@ -133,14 +155,23 @@ def export_tracks(save: Path, out: Path) -> dict:
     "SIGN", u32 count, per signal: f64 x, f64 y, f32 dx, f32 dy, u32 kind;
     and "STAT", u32 count, per station (in the order the platforms number them): f64 x, f64 y,
     u16 length of its name in bytes, the name in UTF-8 (for the name boards on its platforms);
-    and "NIDS", u32 count, per node: u32 its number in the game (the index in its id)."""
-    raw = sr.Zstd().decompress(sr.split_save(save)[1])
+    "NIDS", u32 count, per node: u32 its number in the game (the index in its id).
+    Optional final "SIC1": station badge images and their station ordinals (station_icons.py)."""
+    header, frame, _ = sr.split_save(save)
+    raw = sr.Zstd().decompress(frame)
     nodes = sr.read_track_nodes(raw, include_planned=False)
     index = {ident: i for i, ident in enumerate(nodes)}
     special = 0
-    platforms = [(index[a], index[b], st) for a, b, st in read_platforms(raw, nodes)]
+    stations, direct = read_stations(raw, header)
+    badges, signed = b"", 0
+    if direct is not None:
+        try:
+            badges, signed = station_icons.section(raw, save, stations, direct)
+        except Exception as error:  # noqa: BLE001 (a mod's files are not ours: the boards keep their names)
+            badges, signed = b"", 0
+            print(f"Station icons skipped ({type(error).__name__}: {error})", file=sys.stderr)
+    platforms = [(index[a], index[b], st) for a, b, st in read_platforms(raw, nodes, stations)]
     signals = read_signal_posts(raw)
-    stations = sr.read_stations_from_raw(raw)
     final, out = out, replaced(out)
     with open(out, "wb") as f:
         f.write(b"N3DT")
@@ -173,8 +204,10 @@ def export_tracks(save: Path, out: Path) -> dict:
         f.write(b"NIDS")
         f.write(struct.pack("<I", len(nodes)))
         f.write(b"".join(struct.pack("<I", (ident >> 16) & 0xFFFFFFFF) for ident in nodes))
+        f.write(badges)
     os.replace(out, final)
-    return {"nodes": len(nodes), "special": special, "platforms": len(platforms), "signals": len(signals), "stations": len(stations)}
+    return {"nodes": len(nodes), "special": special, "platforms": len(platforms), "signals": len(signals),
+            "stations": len(stations), "stations_with_icons": signed}
 
 
 class PlainDemReader:

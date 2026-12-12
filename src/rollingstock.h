@@ -328,6 +328,56 @@ public:
 
 	size_t train_count() const { return trains_.size(); }
 
+	// All that the lists came to (after finish()), as one number: the units in order with what was
+	// worked out of each, and the compositions. Two reads of the same lists give the same; where it is
+	// the same, a unit's number means the same unit, and nothing told of the cars need be told again
+	// (stock_reload.h: the mods are read again while the game runs).
+	uint64_t fingerprint() const
+	{
+		uint64_t h = 1469598103934665603ull;
+		const auto bytes = [&h](const void *p, size_t n) {
+			const uint8_t *b = static_cast<const uint8_t *>(p);
+			for (size_t i = 0; i < n; ++i)
+				h = (h ^ b[i]) * 1099511628211ull;
+		};
+		const auto text = [&](const std::string &s) {
+			const uint64_t n = s.size();
+			bytes(&n, sizeof(n));
+			bytes(s.data(), s.size());
+		};
+		const auto number = [&](uint64_t v) { bytes(&v, sizeof(v)); };
+		number(units.size());
+		for (const RollingUnit &u : units)
+		{
+			text(u.mod);
+			text(u.id);
+			number(u.tags.size());
+			for (const std::string &t : u.tags)
+				text(t);
+			bytes(&u.length, sizeof(u.length));
+			bytes(&u.width, sizeof(u.width));
+			bytes(&u.tex_m_width, sizeof(u.tex_m_width));
+			number(uint64_t(u.cls) | (u.electric ? 256u : 0u) | (u.diesel ? 512u : 0u) | (u.overhead ? 1024u : 0u) | (u.power ? 2048u : 0u) | (u.cab ? 4096u : 0u));
+		}
+		number(compositions.size());
+		for (const Composition &c : compositions)
+		{
+			text(c.mod);
+			text(c.id);
+			number(c.entries.size());
+			for (const CompEntry &e : c.entries)
+			{
+				number(uint64_t(uint32_t(e.unit)));
+				number(uint64_t(uint32_t(e.lo)) | (uint64_t(uint32_t(e.hi)) << 32));
+			}
+		}
+		number(trains_.size());
+		number(left_out.units);
+		number(left_out.trains);
+		number(left_out.compositions);
+		return h;
+	}
+
 	// A train as its mod puts it together: units in order, each from `lo` to `hi` times.
 	struct CompEntry { int32_t unit; int lo, hi; };
 	struct Composition

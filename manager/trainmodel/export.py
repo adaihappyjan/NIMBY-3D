@@ -2,6 +2,18 @@
 bindings, for people and other engines), optionally a GLB (glTF 2.0 binary, for Blender and other
 viewers; the add-on does not read it), and the manifest entry that names them with their SHA-256.
 
+A model with textures (an imported one: glbimport.py) has its texture files beside them, each a PNG
+named by what it holds (images.py), and each level of the entry lists which material takes which:
+
+    "textures": [{"material": 3, "file": "tex_<24 hex>.png", "sha256": "<64 hex>",
+                  "wrap_s": "clamp", "wrap_t": "mirror", "factor": [1, 1, 1, 1]}]
+
+material: the material's number in that level's GOV2 file; wrap_s, wrap_t: how the texture goes on
+past its edges across and down ("repeat", "clamp", "mirror"; left out: repeat); factor: the colour
+(linear, as a GOV2 file has its colours) and opacity the texture is multiplied with. The GOV2 file
+itself is as ever, the material's colour in it the texture's mean colour times the factor: what an
+add-on without textures draws, and what is drawn when a texture file cannot be used.
+
 GLB and rig output follow go_train.py exactly (the GO example specs reproduce the published files).
 """
 from __future__ import annotations
@@ -17,6 +29,7 @@ from . import carbody, hood
 
 GENERATOR = "nimby3d-trainmodel"
 GENERATOR_VERSION = 1
+MODEL_TEXTURES = 16     # the texture files the add-on draws one model with, its three levels together (kModelTextures)
 
 # What the add-on takes of a model a manifest names (src/vehicle_models.h, the limits at its top)
 MAX_UNIT_ID = 256                       # bytes of a unit's id (kModelIdBytes; rollingstock.h keeps none longer)
@@ -181,12 +194,15 @@ def file_stem(unit_id: str) -> str:
 
 
 def generate(spec: dict, glb: bool = False, stem: str | None = None) -> dict:
-    """Every file of one spec: {"files": {name: bytes}, "entry": manifest model entry, "stats": [...]}."""
+    """Every file of one spec: {"files": {name: bytes}, "entry": manifest model entry, "stats": [...], "textures":
+    the names in "files" that are texture files, "texture_notes": what there is to say of them [(en, zh)]}."""
     stem = stem or file_stem(spec["unit_id"])
     meta = spec.get("meta") or {}
     files = {}
     variants = []
     stats = []
+    textures = {}       # the texture files the levels name so far: name -> bytes
+    passed = set()      # the materials (by name) whose texture was one too many
     for lod in range(3):
         c = build_model(spec, lod)
         name = f"{stem}_lod{lod}"
@@ -204,14 +220,42 @@ def generate(spec: dict, glb: bool = False, stem: str | None = None) -> dict:
             variant["sha256"] = hashlib.sha256(files[name + ".glb"]).hexdigest()
         variant["native_sha256"] = hashlib.sha256(gov).hexdigest()
         variant["rig_sha256"] = hashlib.sha256(rig).hexdigest()
+        listed = []
+        for mat, t in sorted((getattr(c, "textures", None) or {}).items()):
+            tex = t["texture"]
+            if tex.name not in textures:
+                if len(textures) >= MODEL_TEXTURES:
+                    # (levels with files of their own may bring other textures: the add-on reads a model's first
+                    # 16 files and no more, so the ones past them are not named at all)
+                    passed.add(c.materials[mat]["name"])
+                    continue
+                textures[tex.name] = tex.png
+            one = {"material": mat, "file": tex.name, "sha256": tex.sha256}
+            if t["wrap_s"] != "repeat":
+                one["wrap_s"] = t["wrap_s"]
+            if t["wrap_t"] != "repeat":
+                one["wrap_t"] = t["wrap_t"]
+            one["factor"] = [float(v) for v in t["factor"]]
+            listed.append(one)
+        if listed:
+            variant["textures"] = listed
         variants.append(variant)
         st = c.m.stats()
         st.update(lod=lod, bytes=len(gov))
+        if listed:
+            st["textures"] = len({t["file"] for t in listed})
         stats.append(st)
+    files.update(textures)
     entry = {"unit_id": spec["unit_id"], "length_m": spec["length"], "width_m": spec["width"],
              "dimension_source": meta.get("dimension_source", "mod.txt length and width; height and details from the spec"),
              "variants": variants}
-    return {"files": files, "entry": entry, "stats": stats, "stem": stem}
+    notes = []
+    if passed:
+        names = ", ".join(sorted(passed)[:4]) + (" ..." if len(passed) > 4 else "")
+        notes.append((f"the three levels together have more than {MODEL_TEXTURES} textures, and the add-on draws a model with {MODEL_TEXTURES} at most: "
+                      f"{len(passed)} material(s) of the later levels keep their plain colour ({names})",
+                      f"三级细节加起来超过 {MODEL_TEXTURES} 张贴图，而附加组件每个模型最多用 {MODEL_TEXTURES} 张：后面级别的 {len(passed)} 个材质保持纯色（{names}）"))
+    return {"files": files, "entry": entry, "stats": stats, "stem": stem, "textures": sorted(textures), "texture_notes": notes}
 
 
 def level_refusal(data: bytes, length_m) -> str | None:

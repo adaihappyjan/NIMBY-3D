@@ -65,6 +65,13 @@ struct TrackStation
 {
 	double x = 0, y = 0;
 	std::string name;
+	std::vector<uint16_t> badges; // indices in TrackGraph::station_icons
+};
+
+struct StationIcon
+{
+	static constexpr int side = 64;
+	uint8_t rgba[side * side * 4];
 };
 
 struct TrackSignal
@@ -302,6 +309,7 @@ struct TrackGraph
 	std::vector<TrackPlatform> platforms;
 	std::vector<TrackSignal> signals;
 	std::vector<TrackStation> stations; // of the save, in the save's order (a platform's `station` is a number in this list)
+	std::vector<StationIcon> station_icons;
 	std::vector<uint32_t> game_index;   // per node (if the file has them): its number in the game, as the game's memory names tracks (trainmem.h)
 	std::vector<int32_t> incident;  // per node, two entries: the edges with track that meet there, -1 for none (index_edges)
 	std::vector<std::pair<int32_t, int32_t>> joined; // (node, end of another run that joins there), sorted (index_edges)
@@ -334,6 +342,34 @@ struct TrackGraph
 	// "N3DT", u32 nodes, the nodes; then any of "PLAT" (u32 n; i32 a, i32 b, i32 station),
 	// "SIGN" (u32 n; f64 x, f64 y, f32 dx, f32 dy, u32 kind) and "STAT" (u32 n; f64 x, f64 y,
 	// u16 bytes of name, the name in UTF-8). Files without the sections load too.
+	// SIC1 is optional and last. Commit the links together only after checking all of them.
+	void read_station_icons(FILE *f, uint32_t count)
+	{
+		if (!count || count > 512 || stations.empty() || bytes_left(f) < int64_t(count * sizeof(StationIcon) + 4))
+			return;
+		std::vector<StationIcon> images(count);
+		uint32_t links;
+		if (fread(images.data(), sizeof(StationIcon), count, f) != count ||
+			fread(&links, 4, 1, f) != 1 || links > stations.size() || bytes_left(f) < int64_t(links) * 7)
+			return;
+		std::vector<std::pair<uint32_t, std::vector<uint16_t>>> pending;
+		for (uint32_t i = 0; i < links; ++i)
+		{
+			uint32_t index;
+			uint8_t n;
+			if (fread(&index, 4, 1, f) != 1 || index >= stations.size() || (i && index <= pending.back().first) ||
+				fread(&n, 1, 1, f) != 1 || n == 0 || n > 9)
+				return;
+			std::vector<uint16_t> ids(n);
+			if (fread(ids.data(), 2, n, f) != n || *std::max_element(ids.begin(), ids.end()) >= count)
+				return;
+			pending.emplace_back(index, std::move(ids));
+		}
+		station_icons = std::move(images);
+		for (auto &entry : pending)
+			stations[entry.first].badges = std::move(entry.second);
+	}
+
 	// The file is read into a graph of its own, which replaces this one only once all of it has
 	// read: a file that fails leaves the graph as it was. (Read in place, a file that failed half
 	// way left new nodes with the old edges, grid, runs and signals, which build() never redid,
@@ -435,6 +471,11 @@ struct TrackGraph
 						return false;
 					stations.push_back(std::move(st));
 				}
+			}
+			else if (memcmp(tag, "SIC1", 4) == 0)
+			{
+				read_station_icons(f, n);
+				break;
 			}
 			else if (memcmp(tag, "NIDS", 4) == 0 && n == count)
 			{

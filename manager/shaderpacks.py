@@ -194,7 +194,11 @@ def shell_file_op(func: int, src: str, dst: str | None, flags: int) -> tuple[int
 
 
 def recycle(path: Path) -> None:
-    """Move a file or folder to the Recycle Bin (undoable), with no questions and no progress window."""
+    """Move a file or folder to the Recycle Bin (undoable), with no questions and no progress window.
+    Not with N3D_NO_SHELL set (tests): the player's Recycle Bin is not a test's to fill, and where a drive has none
+    Windows would ask before deleting for good."""
+    if os.environ.get("N3D_NO_SHELL"):
+        raise PackError("recycle_failed", "{name} was not moved to the Recycle Bin (N3D_NO_SHELL is set: error {rc})", name=Path(path).name, rc=0)
     full = os.path.abspath(str(path))
     rc, aborted = shell_file_op(FO_DELETE, full, None, FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_WANTNUKEWARNING)
     if rc != 0 or aborted:

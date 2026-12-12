@@ -8,7 +8,7 @@
 
 <br>
 
-<a href="https://github.com/adaihappyjan/NIMBY-3D/releases/latest/download/Nimby3D-0.1.1-win64.zip"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Nimby3D%200.1.1%20Windows%20%E7%89%88-2EE6C8?style=for-the-badge&labelColor=0B1220" alt="下载 Nimby3D 0.1.1 Windows 版" height="40"></a>
+<a href="https://github.com/adaihappyjan/NIMBY-3D/releases/latest/download/Nimby3D-0.2.0-win64.zip"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Nimby3D%200.2.0%20Windows%20%E7%89%88-2EE6C8?style=for-the-badge&labelColor=0B1220" alt="下载 Nimby3D 0.2.0 Windows 版" height="40"></a>
 
 <a href="https://store.steampowered.com/app/1134710/NIMBY_Rails/"><img src="https://img.shields.io/badge/NIMBY%20Rails-Steam-1b2838?style=flat-square&logo=steam&logoColor=white" alt="Steam 上的 NIMBY Rails"></a>
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20(64%20%E4%BD%8D)-3A9BFF?style=flat-square" alt="Windows 10 或 11，64 位">
@@ -50,7 +50,9 @@ Nimby3D 在<b>游戏自己的窗口里</b>把 NIMBY Rails 的地图变成 3D 世
 <p align="center"><sub>高架线路、车站和桥下的街道，车流来自游戏自带的地图。</sub></p>
 
 > [!NOTE]
-> 图片仅供参考。光影包、列车模型（来自列车模组）和人物模型等不包含在 Nimby3D 里，需要自行安装。
+**[查看 0.2.0 更新说明](CHANGELOG.md#中文更新说明)** · 支持 NIMBY Rails 1.20 站牌图标，加入 NIMBY3D 娘 v2 和列车模型贴图。
+
+> 随包仅提供 NIMBY3D 娘 v2 这一个人物模型，另含道路车辆和船只。列车模型由列车模组提供，光影包与站牌图标包需要单独安装。
 
 ## 功能
 
@@ -65,7 +67,7 @@ Nimby3D 在<b>游戏自己的窗口里</b>把 NIMBY Rails 的地图变成 3D 世
 <td width="33%" valign="top">
 
 ### 🛤️ 把你的铁路建出来
-道砟、轨枕和钢轨；带桥墩的高架、隧道和带顶棚的坡道；每座车站都有站台、雨棚、信号机和天桥。
+道砟、轨枕和钢轨；带桥墩的高架、隧道和带顶棚的坡道；每座车站都有站台、雨棚、信号机和天桥。站名牌上带有车站自己的图标，或者停靠线路的图标。
 
 </td>
 <td width="33%" valign="top">
@@ -91,7 +93,7 @@ Nimby3D 在<b>游戏自己的窗口里</b>把 NIMBY Rails 的地图变成 3D 世
 <td valign="top">
 
 ### 🚶 走路和乘车
-第一人称和第三人称，可以换成你自己的 VRM 人物。按 <kbd>R</kbd> 上车，看着沿线风景过去。
+切到第三人称，可以看到 NIMBY3D 娘 v2 或自选的 VRM 人物。按 <kbd>R</kbd> 上车，看着沿线风景过去。
 
 </td>
 </tr>
@@ -99,7 +101,7 @@ Nimby3D 在<b>游戏自己的窗口里</b>把 NIMBY Rails 的地图变成 3D 世
 <td valign="top">
 
 ### 🎛️ 一键管理
-安装并开始游戏、更新存档数据、自动同步、停用、卸载。它会列出放进游戏文件夹的每一个文件。
+安装并开始游戏、更新存档数据、自动同步、停用、卸载。它会列出放进游戏文件夹的每一个文件；**体检** 会用大白话告诉你，上一次游戏里插件读到了什么、拒绝了什么。
 
 </td>
 <td valign="top">
@@ -119,7 +121,7 @@ Nimby3D 在<b>游戏自己的窗口里</b>把 NIMBY Rails 的地图变成 3D 世
 
 ## 快速开始
 
-**1.** [下载 **Nimby3D-0.1.1-win64.zip**](https://github.com/adaihappyjan/NIMBY-3D/releases/latest/download/Nimby3D-0.1.1-win64.zip)。
+**1.** [下载 **Nimby3D-0.2.0-win64.zip**](https://github.com/adaihappyjan/NIMBY-3D/releases/latest/download/Nimby3D-0.2.0-win64.zip)。
 
 **2.** 右键点击 ZIP →“**全部解压缩…**”。
 
@@ -158,14 +160,19 @@ Nimby3D 在<b>游戏自己的窗口里</b>把 NIMBY Rails 的地图变成 3D 世
 - **直接从模组取色：** 车辆自带的俯视图放在 3D 预览旁边；点一下就能取色，车门和车窗也可以对着它对齐。
 - **模板：** 动车组车厢、客车、控制车、内燃机车和箱式电力机车，自动拉伸到车辆的长宽，带三级细节（LOD）。
 - **导入 GLB：** 导入你在 Blender 里做的模型。教程里的“在 Blender 里建模”一节说明了坐标轴、导出设置和命名检查清单。
+- **贴图：** 材质“基础色”（Base Color）上的图片（打包在 `.glb` 里的 PNG 或 JPEG）会一起导入，并在游戏里画出来：每个模型最多 16 张，默认每边不超过 1024 像素（可选，最大 2048）。法线、粗糙度、自发光等其他贴图不使用。
+- **自动生成轻量级别：** 只给一个精细模型，编辑器会自己做出另外两级细节（LOD），三角形减到大约一半和六分之一，轮廓、车门、转向架和车灯都保留。
+- **不用重启：** 游戏开着也可以导出。插件会发现文件变了，几秒后就换上新模型。
 
 ## 更多
 
 <table>
-<tr><td width="24%" valign="top">🧍 <b>你的人物</b></td><td valign="top">在“人物模型”里选择你自己的 VRM 模型。它只会复制到你自己的游戏文件夹，不会分享出去。</td></tr>
+<tr><td width="24%" valign="top">🧍 <b>你的人物</b></td><td valign="top">默认使用 NIMBY3D 娘 v2。可在“人物模型”里选择自己的 VRM 或移除人物。更新会保留你的选择，自选模型只在本机使用。</td></tr>
 <tr><td width="24%" valign="top">✨ <b>光影包</b></td><td valign="top">实验功能，仅 NVIDIA，默认关闭。“光影包”页管理 <code>%APPDATA%\.minecraft\shaderpacks</code> 里的 Iris / OptiFine 光影包：添加、选用、调整选项，或移到回收站。</td></tr>
 <tr><td width="24%" valign="top">⚙️ <b>插件设置</b></td><td valign="top">游戏内面板的全部设置，保存在游戏文件夹的 <code>nimby3d.ini</code> 里；配置较低的电脑可以用“最高”到“最低”的预设。</td></tr>
 <tr><td width="24%" valign="top">🎨 <b>外观</b></td><td valign="top">右上角的调色板按钮可以给 Nimby3D 换外观（经典、午后、困困、夜班），每套都能换成你自己的图。</td></tr>
+<tr><td width="24%" valign="top">🩺 <b>体检</b></td><td valign="top">在主页上：上一次游戏里插件读了哪些模组、车辆列表和 3D 模型，多少节车厢用上了自己的模型，以及每一个被拒绝的文件和原因。<i>复制报告</i> 给出一段可以贴进问题反馈的文字，里面没有文件夹路径和你的用户名。</td></tr>
+<tr><td width="24%" valign="top">🔔 <b>新版本提示</b></td><td valign="top">GitHub 上有新版本时，主页会提示。Nimby3D 最多每 12 小时问一次，不发送任何关于你或你电脑的信息；在 <i>插件设置</i> 页关掉 <i>检查新版本</i> 就不再询问。</td></tr>
 <tr><td width="24%" valign="top">🌐 <b>语言</b></td><td valign="top">English 和简体中文，默认跟随 Windows，也可以自己选。</td></tr>
 </table>
 
@@ -174,7 +181,7 @@ Nimby3D 在<b>游戏自己的窗口里</b>把 NIMBY Rails 的地图变成 3D 世
 <details>
 <summary><b>Nimby3D 会修改我的存档或游戏吗？</b></summary>
 <br>
-不会。它只读取你的存档，也不会改动游戏自己的文件。它会往游戏文件夹里加几个文件（ReShade 的 <code>dxgi.dll</code>、插件和它的数据），并全部列出来。<b>卸载并删除</b> 只删除这些文件，别的一概不动。
+Nimby3D 只读存档。安装器在游戏目录中添加 ReShade 的 <code>dxgi.dll</code>、插件和数据文件，保留原游戏可执行文件。ReShade 会在游戏进程中安装图形钩子。插件会读取内存中的实时列车数据并改变显示画面。详见<a href="CHANGELOG.md#运行方式">运行方式</a>。
 </details>
 
 <details>
@@ -186,7 +193,13 @@ Nimby3D 没有代码签名，所以 SmartScreen 会先问一下：点 <b>更多�
 <details>
 <summary><b>我的列车只是一个个方块</b></summary>
 <br>
-列车所在的模组带有 <code>nimby3d</code> 文件夹里的 3D 模型时，列车才会显示成真实的样子；没有模型时显示为长度正确的车厢。你可以用 <b>列车编辑器</b> 来做这个模型。
+列车所在的模组带有 <code>nimby3d</code> 文件夹里的 3D 模型时，列车才会显示成真实的样子；没有模型时显示为长度正确的车厢。你可以用 <b>列车编辑器</b> 来做这个模型。如果模组带了模型，列车却还是方块，主页的 <b>体检</b> 会说明原因：某个文件被拒绝、达到了上限，或者游戏还没有告诉 Nimby3D 这是哪种列车。
+</details>
+
+<details>
+<summary><b>站名牌上没有图标</b></summary>
+<br>
+图标需要 NIMBY Rails 1.20 的存档，并且图标是 PNG 文件。车站自己的图标优先；没有的话，站名牌显示停靠线路的图标，最多 9 个。图标是在更新存档数据时读取的，所以请保留图标模组（本地或创意工坊）；在游戏里换了图标后，先保存，再点 <b>更新存档数据</b>。旧存档、SVG 图标和没有图标的车站，站名牌上只有站名。
 </details>
 
 <details>

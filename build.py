@@ -35,16 +35,25 @@ def main():
         obj = name + ".o"
         compile_cpp(obj, "-c", CLIPPER / "src" / (name + ".cpp"))
         objects.append(OUT / obj)
-    compile_cpp("nimby3d.addon64", "-shared", "src/addon.cpp", *objects,
+    # the add-on says which version it is (its log's first lines, the manager's check-up): the one in VERSION
+    version = (ROOT / "VERSION").read_text("utf-8").strip()
+    compile_cpp("nimby3d.addon64", "-shared", f'-DN3D_VERSION="{version}"', "src/addon.cpp", *objects,
                 "-luser32", "-lgdi32", "-lwinmm")
     for name in ("dump_settings", "n3d_packinfo"):
         compile_cpp(name + ".exe", f"tools/{name}.cpp", "-lshell32")
     subprocess.run([OUT / "dump_settings.exe", OUT / "settings_schema.json"], check=True)
 
     if args.test:
-        for name in ("test_identity", "test_rollingstock", "test_ambient_models", "test_candidate_shaders"):
-            compile_cpp(name + ".exe", f"tests/{name}.cpp", *objects)
+        compile_cpp("test_avatar.exe", "tests/test_avatar.cpp")
+        subprocess.run([OUT / "test_avatar.exe", ROOT / "manager/payload/nimby3d_avatar.vrm"], cwd=OUT, check=True)
+        for name in ("test_identity", "test_rollingstock", "test_reload", "test_model_textures", "test_station_board", "test_ambient_models", "test_candidate_shaders"):
+            # (the station boards are drawn with the system's text drawing)
+            compile_cpp(name + ".exe", f"tests/{name}.cpp", *objects, *(["-lgdi32", "-luser32"] if name == "test_station_board" else []))
             inputs = [ROOT / "manager/payload/ambient_vehicles"] if name == "test_ambient_models" else []
+            if name == "test_reload":  # (mods made up in a folder of its own, read again as they change)
+                inputs = [OUT / "reload_test"]
+            if name == "test_station_board":  # (track files made up in a folder of its own)
+                inputs = [OUT / "station_board_test"]
             subprocess.run([OUT / (name + ".exe"), *inputs], cwd=OUT, check=True)
 
 

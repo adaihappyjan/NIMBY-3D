@@ -156,21 +156,22 @@
 
   // ------------------------------------------------------------------ the viewer (WebGL, no libraries)
   const VS = `
-attribute vec3 aPos; attribute vec3 aNrm; attribute vec4 aCol; attribute vec4 aEmi; attribute vec4 aDoor; attribute float aGroup;
+attribute vec3 aPos; attribute vec3 aNrm; attribute vec4 aCol; attribute vec4 aEmi; attribute vec4 aDoor; attribute float aGroup; attribute vec2 aUV;
 uniform mat4 uVP; uniform vec3 uMin; uniform vec3 uSpan; uniform float uOpenL; uniform float uOpenR;
-varying vec3 vN; varying vec4 vC; varying vec4 vE; varying vec3 vW; varying float vG;
+varying vec3 vN; varying vec4 vC; varying vec4 vE; varying vec3 vW; varying float vG; varying vec2 vUV;
 void main() {
   vec3 p = uMin + aPos * uSpan;
   float o = aDoor.w > 1.5 ? uOpenR : (aDoor.w > 0.5 ? uOpenL : 0.0);
   o = o * o * (3.0 - 2.0 * o);
   p += aDoor.xyz * o;
-  vW = p; vN = aNrm; vC = aCol; vE = aEmi; vG = aGroup;
+  vW = p; vN = aNrm; vC = aCol; vE = aEmi; vG = aGroup; vUV = aUV;
   gl_Position = uVP * vec4(p, 1.0);
 }`;
   const FS = `
 precision mediump float;
 uniform vec3 uLight; uniform vec3 uEye; uniform float uCut; uniform float uCutSide; uniform float uWire; uniform vec4 uWireCol; uniform float uAlpha;
-varying vec3 vN; varying vec4 vC; varying vec4 vE; varying vec3 vW; varying float vG;
+uniform sampler2D uTex; uniform float uTexOn; uniform float uTexAlpha;
+varying vec3 vN; varying vec4 vC; varying vec4 vE; varying vec3 vW; varying float vG; varying vec2 vUV;
 void main() {
   if (uCut > 0.5 && vW.z * uCutSide > 0.003 && vG < 2.5) discard;
   if (uCut > 0.5 && vW.z * uCutSide > 0.003 && vG > 3.5) discard;
@@ -178,6 +179,9 @@ void main() {
   vec3 n = normalize(vN);
   if (!gl_FrontFacing) n = -n;
   vec3 base = pow(vC.rgb, vec3(2.2));
+  float alpha = vC.a;
+  // a material's texture: multiplied with its colour, as the add-on does; only glass is as see-through as its texture
+  if (uTexOn > 0.5) { vec4 t = texture2D(uTex, vUV); base *= pow(t.rgb, vec3(2.2)); alpha *= mix(1.0, t.a, uTexAlpha); }
   vec3 V = normalize(uEye - vW);
   float diff = max(dot(n, uLight), 0.0);
   float hemi = 0.5 + 0.5 * n.y;
@@ -186,7 +190,7 @@ void main() {
   float sp = pow(max(dot(n, H), 0.0), 48.0) * (0.12 + 0.5 * metal);
   float rim = pow(1.0 - max(dot(n, V), 0.0), 3.0) * 0.08;
   vec3 col = base * (0.22 + 0.28 * hemi + 0.72 * diff) * (1.0 - 0.35 * metal) + sp + rim + pow(vE.rgb, vec3(2.2)) * 1.2;
-  gl_FragColor = vec4(pow(col, vec3(1.0 / 2.2)), vC.a * uAlpha);
+  gl_FragColor = vec4(pow(col, vec3(1.0 / 2.2)), alpha * uAlpha);
 }`;
   const LVS = `attribute vec3 aPos; uniform mat4 uVP; void main() { gl_Position = uVP * vec4(aPos, 1.0); }`;
   const LFS = `precision mediump float; uniform vec4 uCol; void main() { gl_FragColor = uCol; }`;
@@ -240,6 +244,10 @@ void main() {
       this.dirty = true;
       this.raf = 0;
       this.disposed = false;
+      // the pictures of the textures a mesh names, by their id: each asked for once (fetchTexture: id -> a promise of
+      // {mime, data}) and kept for as long as a mesh shown names it
+      this.textures = new Map();
+      this.fetchTexture = null;
       this._init();
       this._bind();
       this._loop = this._loop.bind(this);
@@ -251,6 +259,7 @@ void main() {
       this.gl2 = !!gl;
       if (!gl) gl = this.canvas.getContext("webgl", opts) || this.canvas.getContext("experimental-webgl", opts);
       this.gl = gl;
+      this.textures = new Map(); // (a new context has none of the old one's textures)
       if (!gl) { this.ok = false; return; }
       this.u32 = this.gl2 || !!gl.getExtension("OES_element_index_uint");
       this.prog = this._program(VS, FS);
@@ -399,7 +408,22 @@ void main() {
       }
       const buf = (data, target) => { const b = gl.createBuffer(); gl.bindBuffer(target || gl.ARRAY_BUFFER, b); gl.bufferData(target || gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return b; };
       const big = p.index_type === "u32";
-      if (big && !this.u32) { this.onStatus("u32"); return; }
+      if (big && !this.u32) { this.onStatus("u32"); this._keepTextures([]); return; }
+      // A level with textures: where each vertex lies on its material's texture, and the colour that texture is
+      // multiplied with (for a vertex of a material without one, its plain colour again).
+      const painted = Array.isArray(p.runs) && Array.isArray(p.textures) && typeof p.uv === "string";
+      let uv = null, tint = null;
+      if (painted) {
+        uv = new Float32Array(b64bytes(p.uv).buffer);
+        tint = new Uint8Array(col);
+        const mtint = p.materials.map((m) => {
+          if (typeof m.tint !== "string") return null;
+          const h = m.tint.slice(1);
+          return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), Math.round(Math.min(1, Math.max(0, m.tint_alpha === undefined ? 1 : m.tint_alpha)) * 255)];
+        });
+        for (let i = 0; i < n; i++) if (mtint[mat[i]]) tint.set(mtint[mat[i]], i * 4);
+      }
+      this._keepTextures(painted ? p.textures.map((t) => t.id) : []);
       const idxBytes = b64bytes(p.indices);
       const idx = big ? new Uint32Array(idxBytes.buffer) : new Uint16Array(idxBytes.buffer);
       // edges for the wireframe, each once
@@ -418,6 +442,8 @@ void main() {
         total: idx.length, opaque: p.opaque,
         edges: buf(big ? new Uint32Array(edges) : new Uint16Array(edges), gl.ELEMENT_ARRAY_BUFFER), nedges: edges.length,
         min: p.min, span: [p.max[0] - p.min[0] || 1e-6, p.max[1] - p.min[1] || 1e-6, p.max[2] - p.min[2] || 1e-6],
+        uv: painted ? buf(uv) : null, tint: painted ? buf(tint) : null, runs: painted ? p.runs : null,
+        tex: painted ? p.textures.map((t) => this._texture(t.id)) : [],
       };
       this._makeGround(p);
       if (first && !keepView) this.resetView();
@@ -438,8 +464,59 @@ void main() {
     _freeMesh() {
       if (!this.mesh || !this.gl) return;
       const gl = this.gl;
-      for (const k of ["pos", "nrm", "col", "emi", "door", "grp", "idx", "edges"]) gl.deleteBuffer(this.mesh[k]);
+      for (const k of ["pos", "nrm", "col", "emi", "door", "grp", "idx", "edges", "uv", "tint"]) if (this.mesh[k]) gl.deleteBuffer(this.mesh[k]);
       this.mesh = null;
+    }
+    // the textures the mesh about to be shown names stay; the others are let go
+    _keepTextures(ids) {
+      const gl = this.gl;
+      for (const [id, t] of this.textures) {
+        if (ids.includes(id)) continue;
+        if (t.tex && gl) gl.deleteTexture(t.tex);
+        t.gone = true;
+        this.textures.delete(id);
+      }
+    }
+    // A texture by its id: {state: "loading" | "ready" | "failed", tex}. Its picture is asked for once; until it is
+    // there (and if it never comes) the material is drawn in its plain colour.
+    _texture(id) {
+      let t = this.textures.get(id);
+      if (t) return t;
+      t = { id, state: "loading", tex: null, pot: false, gone: false };
+      this.textures.set(id, t);
+      const gl = this.gl;
+      const failed = () => { if (!t.gone) { t.state = "failed"; this.onStatus("texture"); } };
+      if (typeof this.fetchTexture !== "function") { t.state = "failed"; return t; }
+      Promise.resolve().then(() => this.fetchTexture(id)).then((r) => {
+        if (t.gone || this.disposed || gl !== this.gl) return;
+        const img = new Image();
+        img.onload = () => {
+          if (t.gone || this.disposed || gl !== this.gl) return;
+          const pot = (v) => (v & (v - 1)) === 0;
+          t.pot = pot(img.width) && pot(img.height);
+          t.tex = gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, t.tex);
+          // (the picture's bytes as they are: nothing multiplied in, no colour profile applied, its first row at v = 0 as glTF has it)
+          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+          gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+          // (WebGL 1 repeats and makes smaller copies only of pictures whose sides are powers of two)
+          if (this.gl2 || t.pot) {
+            gl.generateMipmap(gl.TEXTURE_2D);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+          } else {
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          }
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          t.state = "ready";
+          this.dirty = true;
+          this.onStatus("texture");
+        };
+        img.onerror = failed;
+        img.src = `data:${r && r.mime === "image/png" ? "image/png" : "application/octet-stream"};base64,${r && typeof r.data === "string" ? r.data : ""}`;
+      }).catch(failed);
+      return t;
     }
     setDoors(open, side) { this.open = open; this.side = side; this.dirty = true; }
     playDoors(seconds) {
@@ -523,6 +600,35 @@ void main() {
       attr("aEmi", m.emi, 4, gl.UNSIGNED_BYTE, true);
       attr("aDoor", m.door, 4, gl.FLOAT, false);
       attr("aGroup", m.grp, 1, gl.FLOAT, false);
+      if (m.uv) attr("aUV", m.uv, 2, gl.FLOAT, false);
+      gl.uniform1f(P.u.uTexOn, 0);
+      gl.uniform1f(P.u.uTexAlpha, 0);
+      gl.uniform1i(P.u.uTex, 0);
+      // The triangles from `first`, `count` of them (indices). A level with textures is drawn run by run: each run
+      // of a texture that is there with it and the colour it is multiplied with, the others in their plain colours.
+      const wraps = { repeat: gl.REPEAT, clamp: gl.CLAMP_TO_EDGE, mirror: gl.MIRRORED_REPEAT };
+      const drawTris = (first, count, glass) => {
+        if (!m.runs) { gl.drawElements(gl.TRIANGLES, count, m.type, first * m.bytes); return; }
+        for (const r of m.runs) {
+          if (!r.count || r.first < first || r.first + r.count > first + count) continue;
+          const t = r.texture >= 0 ? m.tex[r.texture] : null;
+          const on = !!(t && t.state === "ready" && t.tex);
+          attr("aCol", on ? m.tint : m.col, 4, gl.UNSIGNED_BYTE, true);
+          gl.uniform1f(P.u.uTexOn, on ? 1 : 0);
+          gl.uniform1f(P.u.uTexAlpha, glass ? 1 : 0);
+          if (on) {
+            const free = this.gl2 || t.pot;
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, t.tex);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, free ? wraps[r.wrap_s] || gl.REPEAT : gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, free ? wraps[r.wrap_t] || gl.REPEAT : gl.CLAMP_TO_EDGE);
+          }
+          gl.drawElements(gl.TRIANGLES, r.count, m.type, r.first * m.bytes);
+        }
+        gl.uniform1f(P.u.uTexOn, 0);
+        attr("aCol", m.col, 4, gl.UNSIGNED_BYTE, true);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.idx);
+      };
       gl.uniformMatrix4fv(P.u.uVP, false, vp);
       gl.uniform3fv(P.u.uMin, m.min);
       gl.uniform3fv(P.u.uSpan, m.span);
@@ -540,7 +646,7 @@ void main() {
       gl.cullFace(gl.BACK);
       if (this.cut) gl.disable(gl.CULL_FACE);
       if (this.wire) { gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 1); }
-      gl.drawElements(gl.TRIANGLES, m.opaque, m.type, 0);
+      drawTris(0, m.opaque, false);
       gl.disable(gl.POLYGON_OFFSET_FILL);
       if (this.wire && m.nedges) {
         gl.uniform1f(P.u.uWire, 1);
@@ -560,11 +666,11 @@ void main() {
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         gl.depthMask(false);
-        gl.drawElements(gl.TRIANGLES, m.total - m.opaque, m.type, m.opaque * m.bytes);
+        drawTris(m.opaque, m.total - m.opaque, true);
         gl.depthMask(true);
         gl.disable(gl.BLEND);
       }
-      for (const n of ["aPos", "aNrm", "aCol", "aEmi", "aDoor", "aGroup"]) if (P.a[n] !== undefined && P.a[n] >= 0) gl.disableVertexAttribArray(P.a[n]);
+      for (const n of ["aPos", "aNrm", "aCol", "aEmi", "aDoor", "aGroup", "aUV"]) if (P.a[n] !== undefined && P.a[n] >= 0) gl.disableVertexAttribArray(P.a[n]);
     }
     destroy() {
       this.disposed = true;
@@ -582,6 +688,7 @@ void main() {
       if (this._ro) this._ro.disconnect();
       try {
         this._freeMesh();
+        this._keepTextures([]);
         const ext = this.gl && this.gl.getExtension("WEBGL_lose_context");
         if (ext) ext.loseContext();
       } catch (e) { /* the context may already be gone */ }
@@ -638,6 +745,7 @@ void main() {
       window: { y0: r4(f + 1.29), y1: r4(f + 1.86), half_width: 0.25, offset: 0.09 } };
   }
 
+  const TEXTURE_SIZE_OPTS = [[256, "256 像素", "256 pixels"], [512, "512 像素", "512 pixels"], [1024, "1024 像素（默认）", "1024 pixels (the default)"], [2048, "2048 像素（最大）", "2048 pixels (the most)"]];
   const F = (p, t, zh, en, extra) => Object.assign({ p, t, l: [zh, en] }, extra || {});
   const isImport = (s) => !!(s && s.body && s.body.style === "import");
 
@@ -652,21 +760,26 @@ void main() {
         F("width", "num", "宽度（写进清单）", "Width (in the manifest)", { u: "m" }),
       ] },
       { id: "import", l: ["导入的模型（GLB）", "Imported model (GLB)"], f: [
-        { t: "note", l: ["模型来自你在 Blender 等软件里做的 GLB 文件。LOD1、LOD2 可以各给一个文件；不给就由 LOD0 自动生成（去掉小零件和车内、合并顶点）。改了 GLB 文件后预览会自动更新。", "The model comes from GLB files you made in Blender or another program. LOD1 and LOD2 may have files of their own; without, they are made from LOD0 (small parts and the interior left out, vertices merged). The preview follows when you export the GLB again."] },
+        { t: "note", l: ["模型来自你在 Blender 等软件里做的 GLB 文件。LOD1、LOD2 可以各给一个文件；不给就由 LOD0 自动生成（去掉小零件和车内，再把三角形减少到目标数量，轮廓尽量不变）。改了 GLB 文件后预览会自动更新。", "The model comes from GLB files you made in Blender or another program. LOD1 and LOD2 may have files of their own; without, they are made from LOD0 (small parts and the interior left out, then brought down to a number of triangles with the outline kept as well as it can be). The preview follows when you export the GLB again."] },
         { t: "lodfiles", w: 1 },
         F("import.scale", "num", "缩放", "Scale", { h: ["厘米建模填 0.01", "0.01 for a model made in centimetres"] }),
         F("import.turn", "chk", "掉头（模型的前端朝 −X）", "Turn around (the model's front faces −X)"),
         F("import.offset", "list", "平移 x, y, z", "Move by x, y, z", { u: "m", w: 1 }),
         { t: "tool", id: "place", w: 1 },
-        F("import.lod2_drop_interior", "chk", "LOD2 去掉车内（interior_*）", "LOD2 without the interior (interior_*)"),
+        F("import.lod2_drop_interior", "chk", "LOD2 去掉车内（interior_*）", "LOD2 without the interior (interior_*)", { w: 1 }),
         F("import.lod1_drop_below", "num", "LOD1 去掉小于此尺寸的零件", "LOD1 leaves out parts smaller than", { u: "m" }),
         F("import.lod2_drop_below", "num", "LOD2 去掉小于此尺寸的零件", "LOD2 leaves out parts smaller than", { u: "m" }),
-        F("import.lod1_cell", "num", "LOD1 顶点合并间距", "LOD1 merges vertices closer than", { u: "m" }),
-        F("import.lod2_cell", "num", "LOD2 顶点合并间距", "LOD2 merges vertices closer than", { u: "m" }),
+        // (these four may be empty: the importer then works the value out itself, and an empty field is no value at all)
+        F("import.lod1_triangles", "num", "LOD1 的目标三角形数", "LOD1 aims at this many triangles", { empty: ["自动", "automatic"], h: ["留空 = LOD0 的一半，但不少于 2000、不多于 8000", "Empty = half of LOD0, but not under 2,000 or over 8,000"] }),
+        F("import.lod2_triangles", "num", "LOD2 的目标三角形数", "LOD2 aims at this many triangles", { empty: ["自动", "automatic"], h: ["留空 = LOD0 的 15%，但不少于 600、不多于 2500", "Empty = 15% of LOD0, but not under 600 or over 2,500"] }),
+        F("import.lod1_cell", "num", "LOD1 的表面最多可以挪动", "LOD1 may move the surface by up to", { u: "m", empty: ["自动", "automatic"], h: ["留空 = 按车长自动（这一级出现的距离上大约半个像素）；0 = 这一级不简化", "Empty = worked out from the unit's length (about half a pixel at the distance this level is shown from); 0 = this level is not simplified"] }),
+        F("import.lod2_cell", "num", "LOD2 的表面最多可以挪动", "LOD2 may move the surface by up to", { u: "m", empty: ["自动", "automatic"], h: ["留空 = 按车长自动；0 = 这一级不简化", "Empty = worked out from the unit's length; 0 = this level is not simplified"] }),
+        F("import.textures", "chk", "使用模型的贴图（不勾 = 每种材质一个颜色）", "Use the model's textures (unticked: one colour a material)", { on: true }),
+        F("import.texture_size", "sel", "贴图最长边", "Largest side of a texture", { opts: TEXTURE_SIZE_OPTS, def: 1024, h: ["更大的贴图会缩小到这个尺寸再写进模组；本来就小的不动。", "A larger texture is made this small before it goes into the mod; a smaller one is left as it is."] }),
         { t: "report", w: 1 },
       ] },
       { id: "livery", l: ["材质颜色", "Material colours"], f: [
-        { t: "note", l: ["材质来自 GLB；可以在这里改颜色（也可以用旁边模组图片的吸管）。贴图不会被使用。", "The materials come from the GLB; change their colours here (or with the eyedropper on the mod's picture). Textures are not used."] },
+        { t: "note", l: ["材质来自 GLB；可以在这里改颜色（也可以用旁边模组图片的吸管）。带贴图的材质按贴图显示，这里的颜色会和贴图相乘（白色 = 贴图原样）；不用贴图时，它是贴图的平均色，同样和这里的颜色相乘。", "The materials come from the GLB; change their colours here (or with the eyedropper on the mod's picture). A material with a texture is drawn with it, and its colour here is multiplied with the texture (white leaves the texture as it is); without textures it is the one colour its texture comes to on the whole, multiplied likewise."] },
         { t: "mats", w: 1 },
       ] },
       { id: "meta", l: ["文件信息", "File information"], f: [
@@ -723,7 +836,7 @@ void main() {
         F("body.end_skirt.base", "num", "裙板起始高度", "Skirt base height", { u: "m" }),
         F("body.end_skirt.from", "num", "裙板从 |x| 开始抬", "Skirt rises from |x|", { u: "m" }),
         F("body.end_skirt.length", "num", "裙板抬升长度", "Skirt rise length", { u: "m" }),
-        F("body.center_y", "num", "车体中心高度", "Body centre height", { u: "m", h: ["只用来判断面的朝向", "Only used to tell which way faces point"] }),
+        F("body.center_y", "num", "车体中心高度", "Body centre height", { u: "m", h: ["不再影响模型：面的朝向现在由轮廓本身决定", "No longer changes the model: which way a face points now comes from the outline itself"] }),
         F("body.lining.inset", "num", "内衬厚度", "Lining inset", { u: "m", h: ["车内墙板离外壳的距离（门扇在两者之间滑动）", "Inner wall panels' distance from the shell (door leaves slide between)"] }),
         F("body.lining.roof_from", "num", "内衬车顶：高于", "Roof lining above", { u: "m" }),
       ] });
@@ -841,7 +954,7 @@ void main() {
         { p: "hood.sections", t: "table", w: 1, arr: 1, cols: [{ k: 0, t: "num", l: ["x", "x"] }, { k: 1, t: "num", l: ["半宽", "Half width"] }, { k: 2, t: "num", l: ["底", "Floor"] }, { k: 3, t: "num", l: ["肩", "Shoulder"] }, { k: 4, t: "num", l: ["顶", "Roof"] }],
           def: (rows) => (rows.length ? clone(rows[rows.length - 1]).map((v, i) => (i === 0 ? r4(v + 1) : v)) : [0, 1.5, 1.4, 4, 4.5]) },
         { p: "hood.ring_paint", t: "paints", w: 1, n: 10, l: ["每圈 10 段的材质", "Materials of the 10 ring segments"] },
-        F("hood.center_y", "num", "车体中心高度", "Body centre height", { u: "m" }),
+        F("hood.center_y", "num", "车体中心高度", "Body centre height", { u: "m", h: ["不再影响模型：面的朝向现在由轮廓本身决定", "No longer changes the model: which way a face points now comes from the outline itself"] }),
         F("hood.cab_interior.x", "num", "司机室中心 x", "Cab centre x", { u: "m" }),
         F("hood.cab_interior.floor", "num", "司机室地板高", "Cab floor height", { u: "m" }),
         F("hood.cab_interior.length", "num", "司机室长", "Cab length", { u: "m" }),
@@ -926,6 +1039,7 @@ void main() {
       viewer = new Viewer(c, (st) => {
         if (st === "u32") toast(T("这块显卡的 WebGL 画不了这么多顶点", "This graphics card's WebGL cannot draw this many vertices"), "warn");
       });
+      viewer.fetchTexture = (id) => api("texture", { id });
       viewer.onDoor = (v) => { const r = root && root.querySelector("#te-door"); if (r) r.value = Math.round(v * 100); };
       if (!viewer.ok) wrap.insertAdjacentHTML("beforeend", `<div class="te-nogl">${esc(T("这里无法使用 WebGL，看不到预览；仍可编辑和导出。", "WebGL is not available here, so there is no preview; editing and exporting still work."))}</div>`);
     }
@@ -1071,14 +1185,16 @@ void main() {
     switch (f.t) {
       case "note": return `<div class="te-gnote">${esc(TT(f.l))}</div>`;
       case "text": return `<label class="te-field${wide}">${lab()}<input class="te-in" data-path="${esc(f.p)}" data-t="text" value="${esc(v)}" spellcheck="false" autocomplete="off">${hint}</label>`;
-      case "num": return `<label class="te-field${wide}">${lab()}<input class="te-in te-num" data-path="${esc(f.p)}" data-t="num" inputmode="decimal" value="${esc(fmtNum(v))}" autocomplete="off">${hint}</label>`;
+      case "num": return `<label class="te-field${wide}">${lab()}<input class="te-in te-num" data-path="${esc(f.p)}" data-t="num"${f.empty ? ` data-empty="1" placeholder="${esc(TT(f.empty))}"` : ""} inputmode="decimal" value="${esc(fmtNum(v))}" autocomplete="off">${hint}</label>`;
       case "list": return `<label class="te-field${wide}">${lab()}<input class="te-in te-num" data-path="${esc(f.p)}" data-t="list" ${f.rr ? 'data-rr="1"' : ""} value="${esc(Array.isArray(v) ? v.join(", ") : "")}" autocomplete="off">${hint}</label>`;
       case "sel": case "style": case "cab": case "gang": {
-        const opts = f.opts.map((o, i) => `<option value="${i}"${o[0] === v ? " selected" : ""}>${esc(T(o[1], o[2]))}</option>`).join("");
+        // (def: what the field stands for when the spec does not have it)
+        const chosen = (v === undefined || v === null) && f.def !== undefined ? f.def : v;
+        const opts = f.opts.map((o, i) => `<option value="${i}"${o[0] === chosen ? " selected" : ""}>${esc(T(o[1], o[2]))}</option>`).join("");
         return `<label class="te-field${wide}">${lab()}<select class="te-sel" data-path="${esc(f.p)}" data-t="${f.t}" data-fid="${esc(f.p)}" ${f.rr ? 'data-rr="1"' : ""}>${opts}</select>${hint}</label>`;
       }
       case "paint": return `<label class="te-field${wide}">${lab()}<select class="te-sel" data-path="${esc(f.p)}" data-t="paint">${paintOptions(v, s)}</select>${hint}</label>`;
-      case "chk": return `<label class="te-check${wide}"><input type="checkbox" data-path="${esc(f.p)}" data-t="chk" ${f.rr ? 'data-rr="1"' : ""}${v !== false && v !== undefined && v !== null ? " checked" : ""}>${esc(TT(f.l))}</label>`;
+      case "chk": return `<label class="te-check${wide}"><input type="checkbox" data-path="${esc(f.p)}" data-t="chk" ${f.rr ? 'data-rr="1"' : ""}${(v === undefined || v === null ? f.on === true : v !== false) ? " checked" : ""}>${esc(TT(f.l))}</label>`;
       case "opt": return `<label class="te-check${wide}"><input type="checkbox" data-path="${esc(f.p)}" data-t="opt" data-fid="${esc(f.p)}"${v ? " checked" : ""}>${esc(TT(f.l))}</label>`;
       case "table": return tableHTML(f, s, v);
       case "paints": {
@@ -1168,7 +1284,21 @@ void main() {
       <div>${esc(T("尺寸", "Size"))}: <b>${f2(b.max[0] - b.min[0])} × ${f2(b.max[2] - b.min[2])} × ${f2(b.max[1] - b.min[1])}</b> m <span class="te-hint">(${esc(T("长 × 宽 × 高", "length × width × height"))})</span></div>
       <div class="te-hint">x ${f2(b.min[0])} … ${f2(b.max[0])} · y ${f2(b.min[1])} … ${f2(b.max[1])} · z ${f2(b.min[2])} … ${f2(b.max[2])}</div>
       <div class="te-hint">${r.parts} ${esc(T("个部件", "parts"))}: ${roles} · ${r.materials} ${esc(T("种材质", "materials"))}</div>
+      ${texturesHTML(r.textures)}
     </div>`;
+  }
+
+  // the textures the model is drawn with, as they go into the mod: each file's size, and what it was in the GLB
+  function texturesHTML(list) {
+    if (!Array.isArray(list) || !list.length) return "";
+    const mb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
+    const total = list.reduce((a, t) => a + (t.bytes || 0), 0);
+    const rows = list.map((t) => {
+      const was = Array.isArray(t.source) && (t.source[0] !== t.width || t.source[1] !== t.height) ? T(`（原为 ${t.source[0]} × ${t.source[1]}）`, ` (was ${t.source[0]} × ${t.source[1]})`) : "";
+      const names = (t.materials || []).slice(0, 3).join(", ") + ((t.materials || []).length > 3 ? " …" : "");
+      return `<div class="te-hint">${esc(names)}: ${t.width} × ${t.height}${esc(was)} · ${esc(String(t.kind || "").toUpperCase())} · ${esc(mb(t.bytes || 0))}${t.alpha ? " · " + esc(T("带透明", "with transparency")) : ""}</div>`;
+    }).join("");
+    return `<div id="te-imp-textures"><div>${esc(T("贴图", "Textures"))}: <b>${list.length}</b> <span class="te-hint">(${esc(T("写进模组共", "in the mod, together"))} ${esc(mb(total))})</span></div>${rows}</div>`;
   }
 
   function toolHTML(id, s) {
@@ -1287,26 +1417,26 @@ void main() {
          <li>附加组件在游戏启动后第一次画列车时读模组。看日志（游戏文件夹里的 <code>nimby3d_probe.log</code>，或管理器底部活动面板的“附加组件”页）中以 <code>vehicle models:</code> 开头的行：<br><code>vehicle models: 2388066983/bilevel1: 3 levels, 12518 / 7038 / 1888 triangles</code> 表示用上了；<br><code>…: not used (…)</code> 写着原因，和编辑器“检查模组”给出的一样。</li>
          <li>本地模组另有一行 <code>trains: N local mods read (M with models of their own)</code>：M 应包括你的模组。</li>
          <li>周期性的 <code>trains:</code> 日志行里有 <code>vehicle models: N models for M units</code>。</li>
-         <li>改了模型要<b>重启游戏</b>，附加组件只在启动时读一次。</li>
+         <li>改了模型<b>不用重启游戏</b>：附加组件会留意模组文件夹，文件变了几秒后就重新读取（0.2.0 起；更早的版本只在启动时读一次）。在 <code>nimby3d.ini</code> 里写 <code>reload_mods=0</code> 可以关掉。</li>
          <li>别的模组的车辆想借用你的模型：在 <code>nimby3d.ini</code> 旁边的 <code>nimby3d_vehicles.txt</code> 里写一行 <code>&lt;模组&gt;/&lt;车辆&gt; = &lt;模组&gt;/&lt;车辆&gt;</code>。</li></ol>`
       : `<ol><li>In game press <b>F10</b> for the Nimby3D panel → Railway page → make sure <b>Vehicles' own models</b> is on.</li>
          <li>The add-on reads the mods when it first draws trains after the game starts. In its log (<code>nimby3d_probe.log</code> in the game folder, or the Add-on tab of the manager's activity panel) look for lines starting <code>vehicle models:</code><br><code>vehicle models: 2388066983/bilevel1: 3 levels, 12518 / 7038 / 1888 triangles</code> means it is used;<br><code>…: not used (…)</code> gives the reason, the same as the editor's Check mod.</li>
          <li>For local mods there is also <code>trains: N local mods read (M with models of their own)</code>: M should count your mod.</li>
          <li>The periodic <code>trains:</code> log line includes <code>vehicle models: N models for M units</code>.</li>
-         <li><b>Restart the game</b> after changing models: the add-on reads them once.</li>
+         <li><b>No restart</b> after changing models: the add-on watches the mods' folders and reads them again a few seconds after a file changes (from 0.2.0 on; an earlier add-on reads them once, at start). <code>reload_mods=0</code> in <code>nimby3d.ini</code> turns that off.</li>
          <li>To let another mod's unit use your model, add a line <code>&lt;mod&gt;/&lt;unit&gt; = &lt;mod&gt;/&lt;unit&gt;</code> to <code>nimby3d_vehicles.txt</code> beside <code>nimby3d.ini</code>.</li></ol>`;
     const s7 = zh
       ? `<ol><li>在上面“打开示例”里选 <b>GO Transit</b>：三页分别是 MP40 机车、BiLevel 客车和控制车。它们生成的文件与已部署的 GO 参考模型包逐字节相同。</li>
          <li>看预览：切 LOD、拖“车门”滑块、开“剖视”看双层车内和楼梯。</li>
          <li>改点东西试试，比如“涂装与材质”里的主涂装色，或“车门”里的滑动距离。</li>
          <li>在下面“导出到模组”里选模组 <b>2388066983</b>（或你自己的模组），每个规格对上一个车辆 id，导出。</li>
-         <li>导出后编辑器会像附加组件那样检查模组，给出它会写进日志的行。然后重启游戏看效果。</li></ol>
+         <li>导出后编辑器会像附加组件那样检查模组，给出它会写进日志的行。游戏开着的话，几秒后就能在 3D 视图里看到效果；主页的“体检”会说明读到了什么、拒绝了什么。</li></ol>
          <p style="margin-top:8px"><button type="button" class="btn btn-sm btn-ghost" data-act="load-go">${icon("i-play")}打开 GO 示例</button></p>`
       : `<ol><li>Under Open an example above choose <b>GO Transit</b>: three tabs, the MP40 locomotive, the BiLevel coach and the cab car. The files they make are byte for byte the deployed GO reference pack's.</li>
          <li>Look at the preview: switch LODs, drag the Doors slider, turn on Section to see the two decks and the stairs.</li>
          <li>Change something, e.g. the primary livery colour under Livery and materials, or the slide travel under Passenger doors.</li>
          <li>Under Export to a mod below, pick the mod <b>2388066983</b> (or a mod of your own), give each spec a unit id, export.</li>
-         <li>After exporting the editor checks the mod as the add-on would, with the lines it will write to its log. Then restart the game and look.</li></ol>
+         <li>After exporting the editor checks the mod as the add-on would, with the lines it will write to its log. With the game running, the change shows in the 3D view a few seconds later; the Check-up on the Home page says what was read and what was refused.</li></ol>
          <p style="margin-top:8px"><button type="button" class="btn btn-sm btn-ghost" data-act="load-go">${icon("i-play")}Open the GO example</button></p>`;
     return `<details class="card te-tut" id="te-tut" style="--i:1"${state.tutOpen ? " open" : ""}>
       <summary><div class="card-icon">${icon("i-book")}</div><h2>${esc(T("怎样把模型放进模组", "How to put models into a mod"))}</h2>${icon("i-chevron", "te-chev")}</summary>
@@ -1337,13 +1467,13 @@ void main() {
     const checks = T(
       ["单位是米（场景属性 → 单位：公制，单位缩放 1.0）", "列车朝 +X（前端），车顶朝 +Z，右侧朝 −Y", "原点 (0, 0, 0) 在车辆中间，Z = 0 是轨面，车轮站在 Z = 0 上",
         "长、宽和 mod.txt 的 length、width 一样（长度从车钩到车钩）", "会动的部件是单独的物体，按上表命名；转向架、轮对的原点在转轴上",
-        "玻璃：Alpha 小于 1，混合模式 Alpha Blend（或材质名里有 glass）", "三角形在预算内（LOD0 约 15,000）；贴图不用，颜色用基础色",
+        "玻璃：Alpha 小于 1，混合模式 Alpha Blend（或材质名里有 glass）", "三角形在预算内（LOD0 约 15,000）", "贴图：只用基础颜色贴图（PNG 或 JPEG，打包进 .glb），UV 用第一套；一个模型最多 16 张",
         "导出 glTF 2.0：格式 glTF 二进制（.glb），包含 → 自定义属性 ✓，变换 → +Y 向上 ✓，网格 → 应用修改器 ✓、法线 ✓",
         "在编辑器里“导入 GLB”，看提醒、拖“车门”滑块试门，再导出到模组"],
       ["Units are metres (Scene Properties → Units: Metric, Unit Scale 1.0)", "The train points along +X (its front), its roof along +Z, its right side towards −Y",
         "The origin (0, 0, 0) is the middle of the vehicle, Z = 0 the rail head: the wheels stand on Z = 0",
         "Length and width as mod.txt's length and width (the length from coupler to coupler)", "Parts that move are objects of their own, named as in the table; bogies' and wheelsets' origins on their axes",
-        "Glass: Alpha below 1 with Blend Mode Alpha Blend (or glass in the material's name)", "Triangles within budget (LOD0 about 15,000); no textures: the base colour is used",
+        "Glass: Alpha below 1 with Blend Mode Alpha Blend (or glass in the material's name)", "Triangles within budget (LOD0 about 15,000)", "Textures: the base colour texture only (PNG or JPEG, packed into the .glb), laid out by the first UV map; 16 a model at most",
         "Export glTF 2.0: Format glTF Binary (.glb), Include → Custom Properties ✓, Transform → +Y Up ✓, Mesh → Apply Modifiers ✓, Normals ✓",
         "In the editor: Import GLB, read the warnings, drag Doors to try the doors, then export to the mod"]);
     return T(
@@ -1351,11 +1481,13 @@ void main() {
        <p><b>坐标</b>：附加组件用米，+X 车头、+Y 向上、+Z 右侧，原点在车辆中间的轨面上。Blender 是 Z 向上：列车朝 +X 放，车顶朝 +Z，右侧就朝 −Y；导出时选 <b>+Y Up</b>，导出器会换成 glTF 的 Y 向上。模型朝反了就在编辑器里勾“掉头”，用厘米做的填缩放 0.01，原点不对点“居中并放到轨面上”。</p>
        <p><b>部件名</b>（Blender 的 .001 后缀没关系；也可以用自定义属性 role 指定）：</p>${table}
        <p><b>三级细节</b>：最好自己导出 LOD1、LOD2 各一个 GLB（减面修改器 Decimate、删掉车内），在“导入的模型”里分别选。不选就由 LOD0 自动生成：去掉小零件和 interior_*、合并相近顶点，效果一般。</p>
+       <p><b>贴图</b>：材质的<b>基础颜色</b>（Base Color）接一张图片纹理，游戏里就按它画，并与基础颜色相乘。图片要是 PNG 或 JPEG，导出 .glb 时会打包进文件。超过“贴图最长边”（默认 1024，最大 2048 像素）的会先缩小；一个模型最多用 16 张，多了就把小块的合成一张图集。重复、夹边、镜像三种铺法照 Blender 里的设置；映射节点的平移、旋转、缩放也算进去。法线、粗糙度、金属度、遮蔽、自发光这些贴图不用，第二套 UV 不用，WebP 和 KTX2 图片读不了（会提示，并改用纯色）。镂空（Alpha Clip）画成实心；要透明请用 Alpha Blend。不想用贴图，就在“导入的模型”里去掉“使用模型的贴图”：带贴图的材质就画成贴图的平均色。</p>
        <p><b>检查清单</b></p><ul class="te-checklist">${checks.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>`,
       `<p>When no template fits, model it in Blender (or another program), export a GLB and use <b>Import GLB</b> above. The editor turns it into GOV2: each node's rotation and scale are baked into its vertices, and a part keeps only its origin (doors slide from it, wheelsets and bogies turn about it).</p>
        <p><b>Axes</b>: the add-on uses metres, +X the front, +Y up, +Z right, the origin at the middle of the vehicle on the rail head. Blender is Z-up: point the train along +X with its roof along +Z, so its right side faces −Y; export with <b>+Y Up</b> and the exporter turns it into glTF's Y-up. If it comes out backwards tick Turn around in the editor; a model made in centimetres takes scale 0.01; a misplaced origin is fixed by Centre it and put it on the rails.</p>
        <p><b>Part names</b> (Blender's .001 suffixes do no harm; a custom property role works too):</p>${table}
        <p><b>Levels of detail</b>: best export a GLB of your own for LOD1 and LOD2 (a Decimate modifier, the interior deleted) and choose them under Imported model. Without, they are made from LOD0: small parts and interior_* left out, close vertices merged; it works, but plainly.</p>
+       <p><b>Textures</b>: give a material's <b>Base Color</b> an Image Texture and the game draws the material with it, multiplied by the base colour. The picture must be a PNG or a JPEG; exporting a .glb packs it into the file. One larger than Largest side of a texture (1024 pixels unless you choose otherwise, 2048 at most) is made smaller first; a model is drawn with 16 textures at most, so join small ones into one picture (an atlas) if you have more. Repeat, clamp (Extend) and mirror are kept as set in Blender, and so are a Mapping node's location, rotation and scale. Normal, roughness, metallic, occlusion and emission maps are not used, nor a second UV map, and WebP or KTX2 pictures cannot be read (the editor says so and uses the plain colour). Cut-out transparency (Alpha Clip) is drawn solid: use Alpha Blend for parts to see through. To do without textures, untick Use the model's textures under Imported model: a material that has one is then the one colour its texture comes to on the whole.</p>
        <p><b>Checklist</b></p><ul class="te-checklist">${checks.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>`);
   }
 
@@ -1560,9 +1692,13 @@ void main() {
       delete el.dataset.unread;
     }
   }
+  // A field that may be left empty (data-empty: the backend then works the value out itself) and is: no value at
+  // all goes into the spec, not 0 and not "".
+  const mayBeEmpty = (el) => el.dataset.empty === "1" && String(el.value).trim() === "";
   // on leaving such a field: it shows what was read, written the way the page writes it (false: nothing was read)
   function showRead(el) {
     const list = el.dataset.t === "list";
+    if (mayBeEmpty(el)) { markUnread(el, false); if (el.value !== "") el.value = ""; return true; }
     const v = list ? parseList(el.value) : parseNum(el.value);
     markUnread(el, v === null);
     if (v === null) return false;
@@ -1590,10 +1726,13 @@ void main() {
     if (!s) return;
     if (t === "text") { setPath(s, path, el.value); if (path === "unit_id") { const tab = root.querySelector(`.te-tab[data-i="${state.cur}"]`); if (tab) tab.childNodes.forEach((n) => { if (n.nodeType === 3 && n.textContent.trim()) n.textContent = el.value || "?"; }); } }
     else if (t === "num" || t === "list") {
-      const v = t === "list" ? parseList(el.value) : parseNum(el.value);
-      markUnread(el, v === null);
-      if (v === null) return;
-      setPath(s, path, v);
+      if (mayBeEmpty(el)) { markUnread(el, false); setPath(s, path, undefined); }
+      else {
+        const v = t === "list" ? parseList(el.value) : parseNum(el.value);
+        markUnread(el, v === null);
+        if (v === null) return;
+        setPath(s, path, v);
+      }
     } else if (t === "color") {
       setPath(s, path, linOf(el.value));
     } else return;
@@ -1734,6 +1873,7 @@ void main() {
       }
       case "dup-tab": if (s) { const c = clone(s); c.unit_id = s.unit_id + "_copy"; state.specs.push(c); state.dirty.push(true); state.cur = state.specs.length - 1; defaultIncludes(); render(); schedule(10); } break;
       case "lod": state.lod = Number(btn.dataset.lod); root.querySelectorAll('[data-act="lod"]').forEach((b) => { b.setAttribute(b.classList.contains("te-stat") ? "aria-current" : "aria-pressed", String(Number(b.dataset.lod) === state.lod)); }); schedule(0); break;
+      case "sprite-retry": loadSprite(); break;
       case "wire": state.wire = !state.wire; btn.setAttribute("aria-pressed", String(state.wire)); if (viewer) { viewer.wire = state.wire; viewer.dirty = true; } break;
       case "cut": state.cut = !state.cut; btn.setAttribute("aria-pressed", String(state.cut)); if (viewer) { viewer.cut = state.cut; viewer.dirty = true; } break;
       case "view": if (viewer) viewer.view(btn.dataset.v); break;
@@ -2183,27 +2323,38 @@ void main() {
   let spriteImgs = null;      // [{layer, img}]
   let spriteComp = null;      // the composited picture (full size), read by the eyedropper
   let spriteMap = null;       // picture <-> canvas <-> model metres
+  let spriteAsk = 0;          // goes up with each question about a unit's pictures: only the newest one's answer counts
+  let spriteError = "";       // why the newest question brought no pictures ("" while it waits, and once it has them)
 
+  // The pictures of the selected unit, asked from the backend. Whatever comes of the question ends the waiting: the
+  // pictures, or the reason there are none (shown in the panel, with a button to ask again). The answer to an older
+  // question (the player has moved on to another unit meanwhile) is dropped, a failure as much as a picture.
   async function loadSprite() {
     const u = selUnit();
     const info = state.modInfo;
     const key = info && u ? info.folder + "|" + u.id : null;
     if (key === state.spriteKey && state.sprite) return;
+    const ask = ++spriteAsk;
+    const failed = !!spriteError;
     state.spriteKey = key;
     state.sprite = null;
     spriteImgs = null;
+    spriteError = "";
     if (!key || !u.sprite) { renderSprite(); return; }
+    if (failed) renderSprite(); // (the reason shown was another question's)
     try {
       const sp = await api("unit_sprite", { folder: info.folder, unit_id: u.id });
-      if (state.spriteKey !== key) return;
+      if (ask !== spriteAsk) return;
+      if (!sp || !Array.isArray(sp.layers)) throw new Error(T("后台的回应里没有图片", "the backend's answer holds no pictures"));
       const imgs = await Promise.all(sp.layers.map((l) => new Promise((res) => {
         const img = new Image();
         img.onload = () => res({ layer: l, img });
         img.onerror = () => res(null);
         img.src = `data:${l.mime};base64,${l.data}`;
       })));
-      if (state.spriteKey !== key) return;
+      if (ask !== spriteAsk) return;
       spriteImgs = imgs.filter(Boolean);
+      if (sp.layers.length && !spriteImgs.length) throw new Error(T("这些图片都无法显示", "none of its pictures could be shown"));
       sp.layers.forEach((l) => { delete l.data; });
       state.sprite = sp;
       const s = cur();
@@ -2216,7 +2367,11 @@ void main() {
         }
       });
     } catch (e) {
-      toast(T("读不了这个车辆的图片：", "The unit's pictures cannot be read: ") + errMsg(e), "warn");
+      if (ask !== spriteAsk) return;
+      state.sprite = null;
+      spriteImgs = null;
+      spriteError = errMsg(e) || T("没有回应", "no answer");
+      toast(T("读不了这个车辆的图片：", "The unit's pictures cannot be read: ") + spriteError, "warn");
     }
     renderSprite();
   }
@@ -2234,6 +2389,11 @@ void main() {
     const u = selUnit();
     if (!sp || !spriteImgs) {
       if (!u) return "";
+      if (spriteError) {
+        return `<section class="card te-sprite" id="te-sprite"><div class="te-sprite-head"><b>${esc(T("模组里的车辆图片", "The mod's picture of the unit"))}</b></div>
+        <div class="te-hint" id="te-sprite-error" style="padding:0 12px 8px">${esc(T("读不了这个车辆的图片：", "The unit's pictures cannot be read: ") + spriteError)}</div>
+        <div style="padding:0 12px 12px"><button type="button" class="btn btn-sm btn-ghost" data-act="sprite-retry">${icon("i-refresh")}<span>${esc(T("再试一次", "Try again"))}</span></button></div></section>`;
+      }
       return `<section class="card te-sprite" id="te-sprite"><div class="te-sprite-head"><b>${esc(T("模组里的车辆图片", "The mod's picture of the unit"))}</b></div>
         <div class="te-hint" style="padding:0 12px 12px">${esc(u.sprite ? T("正在读取……", "Reading…") : T("这个车辆在 mod.txt 里没有 tex_base / tex_top 图片。", "This unit has no tex_base / tex_top pictures in mod.txt."))}</div></section>`;
     }

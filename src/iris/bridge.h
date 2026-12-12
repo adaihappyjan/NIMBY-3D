@@ -290,7 +290,8 @@ public:
 	// One frame of the pack over the captured scene (`view`: the camera, the sun, the clock and the
 	// weather; `up`: which way is up on the screen, Minecraft's axes; `lit_windows`: the share of the
 	// buildings' windows lit, 0 by day)
-	bool frame(const SceneSnapshot &view, const double up[3], const std::vector<CapRange> &ranges, float lit_windows, std::string &err)
+	bool frame(const SceneSnapshot &view, const double up[3], const std::vector<CapRange> &ranges, float lit_windows, std::string &err,
+		const std::vector<uint8_t> *boards = nullptr, uint64_t revision = 0)
 	{
 		try
 		{
@@ -309,6 +310,18 @@ public:
 			locked_n_ = 0;
 			try
 			{
+				if (boards && revision != board_revision_ && !boards->empty())
+				{
+					static_assert(kCapMaterials == 8 && SceneAdapter::kAtlas == 1024 && SceneAdapter::kCell == 256);
+					if (boards->size() <= 1024 * 512 * 4 && boards->size() % (1024 * 4) == 0)
+					{
+						glBindTexture(GL_TEXTURE_2D, scene_.textures.atlas);
+						glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 512, 1024, GLsizei(boards->size() / 4096), GL_RGBA, GL_UNSIGNED_BYTE, boards->data());
+						glGenerateMipmap(GL_TEXTURE_2D);
+						glBindTexture(GL_TEXTURE_2D, 0);
+						board_revision_ = revision;
+					}
+				}
 				return frame_now(view, up, ranges, lit_windows, err);
 			}
 			catch (const std::exception &e)
@@ -661,6 +674,7 @@ private:
 	ShaderPack pack_;
 	Runtime rt_;
 	SceneAdapter scene_;
+	uint64_t board_revision_ = ~uint64_t(0);
 	ID3D11Device *dev_ = nullptr;
 	bool ready_ = false;
 	int w_ = 0, h_ = 0;
@@ -739,6 +753,10 @@ private:
 		mat("lamp", MaterialClass::Emissive, 1, 0.5f, 0, 0.42f, {}, false);
 		mat("vehicle paint", MaterialClass::Opaque, 1, 0.4f, 0, 0, {}, true);
 		mat("vehicle metal", MaterialClass::Opaque, 1, 0.3f, 1, 0, {}, true);
+		// Reserve the last two rows for station boards, with flat normals and a matte finish.
+		for (int i = 0; i < 8; ++i)
+			mat("station board", MaterialClass::Opaque, 1, 0.85f, 0, 0, {}, false);
+		board_revision_ = ~uint64_t(0);
 		if (!scene_.upload(s, pack_, err))
 			return false;
 		for (const std::string &n : scene_.notes)

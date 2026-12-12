@@ -136,7 +136,6 @@ def build(c):
     L = body.get("lining") or {}
     l_inset, l_roof_from, l_roof_drop, l_end = L.get("inset", .075), L.get("roof_from", 3), L.get("roof_drop", .065), L.get("end_inset", .07)
     min_z = body["aperture_min_z"]
-    center_y = body["center_y"]
     wall = c.mat("interior_wall")
     rings = [[(x, y, z) for y, z in profile(x)] for x in stations]
     for a, b in zip(rings, rings[1:]):
@@ -145,7 +144,9 @@ def build(c):
             midy = (a[i][1] + a[j][1] + b[i][1] + b[j][1]) / 4
             mat = paints[i]
             z = (a[i][2] + a[j][2]) / 2
-            hint = (0, midy - center_y, z)
+            # Outwards is to the left of the way the outline is walked (up the left wall, over the roof, down the
+            # right wall and back along the underside), wherever the band lies and however the outline bends.
+            hint = (0, (a[j][2] - a[i][2]) + (b[j][2] - b[i][2]), (a[i][1] - a[j][1]) + (b[i][1] - b[j][1]))
             poly = [a[i], b[i], b[j], a[j]]
             holes = windows + doors if abs(z) > min_z else []
             aperture_face(m, p, mat, poly, hint, holes)
@@ -154,7 +155,7 @@ def build(c):
                 aperture_face(m, lining, wall, inner, tuple(-v for v in hint), holes)
             elif lining is not None and midy > l_roof_from:
                 aperture_face(m, lining, wall, [(x, y - l_roof_drop, zz) for x, y, zz in poly], tuple(-v for v in hint))
-    # Cross-section is convex at the ends; fan triangulation is valid here.
+    # The ends: the cross-section as one face each (aperture_face copes with an outline that turns inwards).
     cab = spec.get("cab") or {}
     end_paint = c.mat(body.get("end_paint", "secondary"))
     for idx, sgn in ((0, -1), (-1, 1)):

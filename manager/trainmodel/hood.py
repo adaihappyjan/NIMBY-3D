@@ -41,14 +41,13 @@ def build(c):
     rings = rings_of(spec)
     paints = [c.mat(k) for k in H["ring_paint"]]
     rules = H.get("apertures") or []
-    center_y = H["center_y"]
     for a, b in zip(rings, rings[1:]):
         for i in range(len(a)):
             j = (i + 1) % len(a)
             mat = paints[i]
-            y = (a[i][1] + a[j][1] + b[i][1] + b[j][1]) / 4
             poly = [a[i], b[i], b[j], a[j]]
-            hint = (0, y - center_y, (a[i][2] + a[j][2]) / 2)
+            # (outwards is to the left of the way a section is walked: up the left side, over the roof, down the right)
+            hint = (0, (a[j][2] - a[i][2]) + (b[j][2] - b[i][2]), (a[i][1] - a[j][1]) + (b[i][1] - b[j][1]))
             holes, axes = _rule(rules, i, a[0][0], b[0][0])
             if axes == (0, 1):
                 aperture_face(m, p, mat, poly, hint, holes)

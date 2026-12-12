@@ -36,7 +36,12 @@ def sub(a, b): return tuple(x-y for x, y in zip(a, b))
 def add(a, b): return tuple(x+y for x, y in zip(a, b))
 def mul(a, k): return tuple(x*k for x in a)
 def cross(a, b): return (a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0])
-def length(a): return math.sqrt(sum(x*x for x in a))
+def length(a):
+    # added one after the other: from Python 3.12 on sum() of floats carries the rounding along, and the models' last
+    # digits (so the files' bytes) would depend on which Python made them
+    t=0.0
+    for x in a: t+=x*x
+    return math.sqrt(t)
 def unit(a): return mul(a, 1/length(a))
 def gltf(a): return (a[0], a[2], -a[1])
 

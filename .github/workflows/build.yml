@@ -22,4 +22,16 @@ jobs:
       - name: Build and test the native part
         run: python build.py --test
       - name: Test the train editor
-        run: python tests/test_trains.py
+        run: |
+          python tests/test_trains.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests/test_textures.py
+      - name: Test station board icons
+        run: python tests/test_station_icons.py
+      - name: Test the manager (the installer and the pages' backend, on made-up folders)
+        run: |
+          python tests/test_install.py --quick
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests/test_manager_pages.py
+      - name: Test the page's own functions
+        run: node tests/ui/helpers_test.js

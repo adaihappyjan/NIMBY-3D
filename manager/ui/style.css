@@ -1000,6 +1000,92 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .skin-note { display: flex; gap: 8px; align-items: flex-start; margin: 2px 0 0; font-size: 12.5px; color: var(--text-3); }
 .skin-note svg.i { width: 15px; height: 15px; flex: none; margin-top: 1px; }
 
+/* ------------------------------------------------------------ the check-up (Home) */
+.health { padding: 18px 18px 16px; display: flex; flex-direction: column; min-width: 0; }
+.health .card-head { flex-wrap: wrap; row-gap: 8px; }
+.health .card-head .badge { margin-left: 0; }
+.health-when { font-size: 12.5px; color: var(--text-3); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.health-tools { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.icon-btn.busy svg.i { animation: spin .8s linear infinite; }
+.health-body { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.health-wait { display: flex; align-items: center; gap: 9px; color: var(--text-3); font-size: 13px; min-height: 24px; }
+.health-none { margin: 0; color: var(--text-3); font-size: 13px; }
+.health-sum { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
+.health-sum li { display: flex; gap: 9px; align-items: flex-start; font-size: 13.5px; line-height: 1.5; color: var(--text-2); overflow-wrap: anywhere; }
+.health-sum svg.i { width: 16px; height: 16px; margin-top: 2px; flex: none; color: var(--info); }
+.health-sum li[data-level="good"] svg.i { color: var(--ok); }
+.health-sum li[data-level="warn"] svg.i { color: var(--warn); }
+.health-sum li[data-level="bad"] svg.i { color: var(--danger); }
+.health-sum li[data-level="warn"] { color: color-mix(in srgb, var(--warn) 55%, var(--text)); }
+.health-sum li[data-level="bad"] { color: color-mix(in srgb, var(--danger) 70%, var(--text)); }
+/* the counts: three plain ones, and the cars drawn with how they divide between own and generic models */
+.health-nums { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 2.6fr); gap: 8px; }
+.health-nums .stat.cars { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 16px; row-gap: 5px; align-items: center; }
+.health-nums .cars-top { grid-row: span 2; min-width: 56px; }
+.health-nums .split { height: 8px; border-radius: 999px; background: var(--border-strong); overflow: hidden; align-self: end; }
+.health-nums .split i { display: block; height: 100%; background: var(--grad); border-radius: 999px 0 0 999px; }
+.health-nums .legend { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 11.5px; color: var(--text-3); align-self: start; }
+.health-nums .legend span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.health-nums .legend i { width: 8px; height: 8px; border-radius: 3px; background: var(--border-strong); flex: none; }
+.health-nums .legend .own i { background: var(--accent); }
+.health-issues { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.hi-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.hi-head .files-toggle { margin-left: auto; }
+.hi-list { list-style: none; margin: 0; padding: 6px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); display: grid; gap: 6px; }
+.hi-list.all { max-height: 300px; overflow: auto; }
+.hi-group > ul { list-style: none; margin: 0; padding: 0; }
+.hi-mod { display: flex; align-items: center; gap: 7px; padding: 4px 6px 2px; font-size: 12px; font-weight: 650; color: var(--text); min-width: 0; }
+.hi-mod svg.i { width: 13px; height: 13px; color: var(--accent); flex: none; }
+.hi-mod span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hi-mod em { font-style: normal; font-weight: 500; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.hi-group li { display: flex; align-items: baseline; gap: 8px; padding: 4px 6px 4px 8px; border-radius: 6px; font-size: 12.5px; line-height: 1.45; color: var(--text-2); }
+.hi-group li:hover { background: var(--surface-hover); }
+.hi-group li svg.st { align-self: flex-start; margin-top: 2px; width: 14px; height: 14px; }
+.hi-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.hi-file { flex: none; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 11.5px; }
+.hi-unlisted { margin: 0; font-size: 12.5px; color: var(--text-3); }
+/* what the card says when there is no report to show */
+.health-state { display: flex; gap: 14px; align-items: center; padding: 16px 18px; border-radius: 12px; border: 1px dashed var(--border-strong); color: var(--text-3); font-size: 13px; line-height: 1.5; }
+.health-state > svg.i { width: 26px; height: 26px; flex: none; color: var(--accent); opacity: .8; }
+.health-state b { display: block; color: var(--text); font-size: 14px; margin-bottom: 2px; }
+.health-state > div { min-width: 0; }
+.health-state > div > span { display: block; overflow-wrap: anywhere; }
+.health-state .health-sum { margin-top: 6px; gap: 5px; }
+.health-state .health-sum li { font-size: 13px; }
+.health[data-state="failed"] .health-state > svg.i { color: var(--danger); opacity: 1; }
+.health-report { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; min-width: 0; }
+.health-text, .upd-notes {
+  margin: 0; align-self: stretch; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border);
+  font-family: var(--mono); font-size: 12px; line-height: 1.55; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere;
+  max-height: 260px; overflow: auto; user-select: text;
+}
+.copy-field { position: fixed; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; pointer-events: none; }
+#btn-health-copy[data-state="ok"] { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+#btn-health-copy[data-state="fail"] { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+
+/* ------------------------------------------------------------ a newer Nimby3D (the notice on Home, the card on About) */
+.upd { padding: 12px 16px; border-color: color-mix(in srgb, var(--accent) 32%, var(--border)); }
+.upd-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.upd-text { flex: 1; min-width: 220px; }
+.upd-title { font: 650 14.5px/1.3 var(--font-display); overflow-wrap: anywhere; }
+.upd-sub { font-size: 12.5px; color: var(--text-3); margin-top: 2px; }
+.upd-acts { display: flex; gap: 8px; flex-wrap: wrap; }
+.upd-notes { font-family: inherit; font-size: 13px; margin-top: 12px; }
+.upd-toggle svg.i { transition: transform var(--t) var(--ease); }
+.upd-toggle[aria-expanded="true"] svg.i { transform: rotate(180deg); }
+.ver-card { padding: 18px 20px 16px; display: flex; flex-direction: column; min-width: 0; }
+.ver-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ver-outcome { margin-top: 12px; align-items: center; min-height: 20px; }
+.ver-card .card-actions { align-items: center; }
+.ver-auto { margin-left: auto; font-size: 12.5px; color: var(--text-3); }
+
+/* ------------------------------------------------------------ the manager is gone (a page left open in a browser) */
+body.gone main > .view, body.gone footer.foot, body.gone .nav, body.gone .pills, body.gone .toasts { display: none !important; }
+.gone-box { max-width: 560px; margin: 16vh auto; text-align: center; color: var(--text-2); padding: 0 20px; font-size: 14.5px; line-height: 1.6; }
+.gone-box svg.i { width: 34px; height: 34px; color: var(--text-3); }
+.gone-box h2 { color: var(--text); font: 700 22px/1.3 var(--font-display); margin: 14px 0 8px; }
+.gone-box p { margin: 0; }
+
 /* ------------------------------------------------------------ narrower windows (900 px and up) */
 @media (max-width: 1180px) {
   .hero { grid-template-columns: minmax(0, 1fr) 320px; }
@@ -1055,6 +1141,11 @@ input[type="checkbox"] { accent-color: var(--accent); }
 }
 @media (max-width: 860px) {
   .skin-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 1060px) {
+  .health-nums { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .health-nums .stat.cars { grid-column: 1 / -1; }
+  .ver-auto { margin-left: 0; width: 100%; }
 }
 @media (max-width: 960px) {
   .pk-row { grid-template-columns: 38px minmax(0, 1fr) auto; }

@@ -5,6 +5,15 @@ index, a door index (0: not a door leaf; k: the k-th entry of "doors", whose sli
 it goes when its side opens) and a group (0 body, 1 interior, 2 door leaf, 3 running gear, 4 the
 interior wall lining). Each
 array is base64 of little-endian bytes. Indices: opaque triangles first, then glass.
+
+A level drawn with textures (an imported model's: glbimport.py) has besides: "uv", two floats a
+vertex; "textures", the texture files it is drawn with ({"id": the file's SHA-256, which
+TrainsApi.texture gives the picture for, "width", "height", "alpha"}); "runs", the triangles in the
+order they are drawn, each run {"first", "count" (indices), "texture": its number in "textures" or
+-1, "wrap_s", "wrap_t"}, the opaque runs before the glass; and for each material that has one its
+"texture" and the "tint" (colour and "tint_alpha") its texture is multiplied with - its "color" is
+then what it looks like on the whole, the texture's mean colour times the tint. A level without
+textures has none of these, and is what it ever was.
 """
 from __future__ import annotations
 
@@ -60,6 +69,14 @@ def encode(c) -> dict:
     groups = array("B")
     opaque, glass = [], []
     blend = [mt["blend"] for mt in c.materials]
+    painted = getattr(c, "textures", None) or {}
+    uvs = array("f")
+    files = []          # the texture files, in the order the materials first name them
+    runs = {}           # (glass, the texture's number, wrap_s, wrap_t) -> its indices, in the order the runs first come
+    for mat in sorted(painted):
+        if painted[mat]["texture"].sha256 not in [t.sha256 for t in files]:
+            files.append(painted[mat]["texture"])
+    number = {t.sha256: k for k, t in enumerate(files)}
     for i, p in enumerate(parts):
         ox, oy, oz = at[i]
         for mat, prim in sorted(p["primitives"].items()):
@@ -71,7 +88,24 @@ def encode(c) -> dict:
             mat_ids.extend([mat] * n)
             door_ids.extend([min(door_of[i], 255)] * n)
             groups.extend([group_of[i]] * n)
-            (glass if blend[mat] else opaque).extend(base + k for k in prim["indices"])
+            if not painted:
+                (glass if blend[mat] else opaque).extend(base + k for k in prim["indices"])
+                continue
+            t = painted.get(mat)
+            if t is None:
+                uvs.extend([0.0, 0.0] * n)
+                how = (blend[mat], -1, "repeat", "repeat")
+            else:
+                for v in prim["vertices"]:
+                    uvs.append(_f32(v[6]))
+                    uvs.append(_f32(v[7]))
+                how = (blend[mat], number[t["texture"].sha256], t["wrap_s"], t["wrap_t"])
+            runs.setdefault(how, []).extend(base + k for k in prim["indices"])
+    run_list = []
+    for how, idx_ in sorted(runs.items(), key=lambda r: r[0][0]):     # (the opaque runs first; each kind in the order it came)
+        dst = glass if how[0] else opaque
+        run_list.append({"first": len(dst) + (len(opaque) if how[0] else 0), "count": len(idx_), "texture": how[1], "wrap_s": how[2], "wrap_t": how[3]})
+        dst.extend(idx_)
     count = len(pos)
     if count == 0:
         lo = [0.0, 0.0, 0.0]
@@ -92,10 +126,17 @@ def encode(c) -> dict:
     if ia.itemsize != (2 if index_type == "u16" else 4):
         ia = array("L", idx)
     materials = []
-    for mt in c.materials:
+    for k, mt in enumerate(c.materials):
         materials.append({"key": mt["key"], "name": mt["name"], "color": mats.hex_of(mt["rgba"][:3]), "alpha": mt["rgba"][3],
                           "emissive": mats.hex_of(mt["emissive"]) if any(mt["emissive"]) else None,
                           "metallic": mt["metallic"], "roughness": mt["roughness"], "blend": mt["blend"]})
+        if k in painted:
+            factor = painted[k]["factor"]
+            materials[-1].update(texture=number[painted[k]["texture"].sha256], tint=mats.hex_of(factor[:3]), tint_alpha=factor[3])
+    extra = {}
+    if painted:
+        extra = {"uv": _b64(uvs), "runs": run_list,
+                 "textures": [{"id": t.sha256, "width": t.width, "height": t.height, "alpha": t.alpha, "bytes": len(t.png)} for t in files]}
     return {
         "lod": m.lod,
         "count": count,
@@ -112,4 +153,10 @@ def encode(c) -> dict:
         "materials": materials,
         "doors": doors,
         "parts": [{"name": p["name"], "role": p["extras"]["role"]} for p in parts],
+        **extra,
     }
+
+
+def _f32(x: float) -> float:
+    """A texture coordinate as a float of 32 bits holds it (one too large for that is of no texture: 0)."""
+    return x if -1e30 < x < 1e30 else 0.0

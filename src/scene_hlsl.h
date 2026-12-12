@@ -77,7 +77,7 @@ Texture2D shadow2 : register(t12);
 SamplerComparisonState shadow_samp : register(s4);
 Texture2DArray icon_art : register(t13); // the game's own icon pictures, for the signs
 Texture2D label_tex : register(t14);  // what the game drew after the map: labels, and in the track tools the track being laid and its handles
-Texture2D name_tex : register(t15);   // the names of the stations whose platforms have models: four across, sixteen down, white on black
+Texture2D name_tex : register(t15);   // station boards, four across and up to sixteen rows
 Texture2D<uint2> gnd_page : register(t16);     // which chunk is where: a window of 64 x 64 chunks around the view per level; x its picture, y its terrain patch (65535: none)
 Texture2DArray gnd_tex : register(t17);        // the chunks' pictures: the map's colours, alpha how much is water
 Texture2DArray<float2> gnd_hgt : register(t18); // the terrain patches' heights, metres of elevation, with a ring beyond the patch's edge: x the land as the elevation has it, y the detail it cannot hold (ground.h, terrain_detail)
@@ -95,6 +95,9 @@ Texture2DArray room_faces : register(t31); // the rooms seen through windows: si
 Texture2D plamp_tex : register(t34);       // the platforms' lamps seen from above (vs_plamp_map): r their light, g how high the lamp it is from is (m over plm2.y)
 Texture2DArray mat_fac : register(t32);    // the facades' (MAT_CURTAIN, MAT_TOWER_*): r emission, g metal, b glass
 SamplerState mat_samp : register(s5);       // anisotropic, repeating          // the trees' branch cards (foliage_texture.h): four quarters, broadleaf and conifer; alpha the cutout (t27 is the capture's lamps)
+// a texture a vehicle's own model is painted with (model_textures.h): one material's colours as the screen shows them, alpha how opaque
+Texture2D model_tex : register(t35);
+SamplerState model_samp : register(s6);     // anisotropic; repeating, clamped or mirrored each way, as that material's texture is laid on
 
 static const float3 WATER = float3(0.573, 0.749, 0.871); // the game's water fill colour
 
@@ -3003,19 +3006,22 @@ float4 ps_track(TrkV i) : SV_Target {
     float mottle = noise.SampleLevel(noise_samp, float3((i.w.xy + org.xy) * 0.125, 0.61), 0.0).b;
     col = lerp(soil * 0.80, float3(0.42, 0.47, 0.33), 0.30) * (0.86 + 0.28 * mottle);
   } else if (k == 16) {
-    // A station's name board: white letters on blue with a white rim, lit after dark. The
-    // letters come from the picture of names; a board whose station has no name there is blank.
+    // The worker lays out text and full-colour icons in the same cell.
     float slot = floor(i.kuv.y);
     float2 f = float2(frac(i.kuv.y), i.kuv.z);
-    float ink = 0.0;
+    col = float3(0.07, 0.19, 0.42);
     if (slot > 0.5) {
       float s = slot - 1.0;
       float col_i = s - 4.0 * floor(s / 4.0);
-      ink = name_tex.Sample(samp0, float2((col_i + f.x) / 4.0, (floor(s / 4.0) + f.y) / 16.0)).r;
+      uint w, h;
+      name_tex.GetDimensions(w, h);
+      float2 uv = (float2(col_i, floor(s / 4.0)) + f) * float2(0.25, 128.0 / max(128u, h));
+      float4 sign = name_tex.Sample(samp0, uv);
+      col = lerp(col, sign.rgb, sign.a);
     }
     float2 rim = abs(f * 2.0 - 1.0);
     float border = max(step(0.975, rim.x), step(0.90, rim.y));
-    col = lerp(float3(0.07, 0.19, 0.42), float3(0.95, 0.95, 0.93), max(ink, border));
+    col = lerp(col, float3(0.95, 0.95, 0.93), border);
     glow = col * (night * 0.60);
   } else if (k == 23) {
     // a wall under a ramp: open where a road passes under it and there is headroom (the deck or
@@ -3196,6 +3202,31 @@ CarV vs_model(ModI i) {
   o.metal = i.metal;
   return o;
 }
+// The same for a level that has textures (model_textures.h), all of it. Beside each vertex, in a
+// buffer of its own: where on the texture it is, and the colour the texture is multiplied with.
+// They travel where a plain model's vertices carry nothing (uvk.xy) and in the place of the
+// material's colour (c): what draws them (ps_car_tex, ps_model_glass_tex) has its colour from the
+// texture. A vertex of a material without a texture has its material's colour there, and is drawn
+// by the shaders of the plain models: one vertex shader for the whole level, so that its surfaces
+// meet to the last bit.
+struct ModTexI { ModI m; float2 uv : TEXCOORD6; float4 tint : COLOR2; };
+CarV vs_model_tex(ModTexI i) {
+  CarV o = vs_model(i.m);
+  o.uvk.xy = i.uv;
+  o.c = i.tint;
+  return o;
+}
+// A texture's colour and the colour it is multiplied with, both as the screen shows them: multiplied
+// as light, as glTF has its base colour factor. Where one of the two is white the other comes out
+// as it is, to the last bit: a white material's texture is drawn in the texture's own colours, as
+// a material of that plain colour is.
+float3 paint_light(float3 c) { return c <= 0.04045 ? c / 12.92 : pow(abs((c + 0.055) / 1.055), 2.4); }
+float3 paint_mix(float3 tint, float3 own) {
+  float3 l = paint_light(tint) * paint_light(own);
+  float3 m = l <= 0.0031308 ? l * 12.92 : 1.055 * pow(abs(l), 1.0 / 2.4) - 0.055;
+  m = own >= 0.9995 ? tint : m;
+  return tint >= 0.9995 ? own : m;
+}
 // The traffic's and the boats' own models (ambient_models.h): real metres, x forward, y left, z up,
 // the vertices the trains' models have; their door x says what a material is (1 paint: the vehicle's
 // own colour; 2 headlight, 3 tail light: lit after dark, a tail light brighter while braking; 4 a
@@ -3270,7 +3301,11 @@ float span(float x, float a, float b) {
   float w = max(fwidth(x), 1e-5);
   return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x));
 }
-float4 ps_car(CarV i) : SV_Target {
+// `painted`: a material of a vehicle's own model that has a texture (vs_model_tex); said by the two
+// shaders below, so that the one without textures has nothing of them in it.
+float4 car_px(CarV i, bool painted) {
+  float3 own = float3(1.0, 1.0, 1.0);
+  if (painted) own = model_tex.Sample(model_samp, i.uvk.xy).rgb; // (an opaque material's texture is opaque even where it is see-through: glTF's OPAQUE)
   if (i.uvk.z < 20.5 || i.uvk.z > 21.5) clip(rng.x - length(i.w.xy - eye.xy)); // (the traffic's and boats' models go as far as the buildings)
   float night = saturate((0.04 - sun.z) / 0.14);
   float3 n = normalize(i.n);
@@ -3394,6 +3429,7 @@ float4 ps_car(CarV i) : SV_Target {
     // little by day and fully after dark; the smoother it is, the more of the sky it mirrors
     if (dot(n, V) < 0.0) n = -n; // its surfaces are seen from either side
     col = i.c.rgb;
+    if (painted) col = paint_mix(i.c.rgb, own); // (the colour is then the one its texture is multiplied with)
     glow = k == 20 ? i.c2 * (0.25 + 1.5 * night) : i.c2; // (kind 21 is lit by its vertex shader: lamps by the time of day, the brakes)
     rough = saturate(i.aux);
     gloss = lerp(0.45, 0.03, rough);
@@ -3423,9 +3459,13 @@ float4 ps_car(CarV i) : SV_Target {
   }
   { float3 hz_ = with_haze(lit + glow, i.w, i.p.xy); return float4(hz_, ao_share_glow(lit, glow)); }
 }
+float4 ps_car(CarV i) : SV_Target { return car_px(i, false); }
+float4 ps_car_tex(CarV i) : SV_Target { return car_px(i, true); }
 // The glass of a vehicle's own model, drawn over the finished scene: as see-through as its
 // material says, more of a mirror at a glancing angle, the lit cab behind it glowing after dark.
-float4 ps_model_glass(CarV i) : SV_Target {
+// With a texture (`painted`, as car_px's): as see-through as the material and the texture together
+// say, and where the texture is clear there is no pane to mirror the sky either.
+float4 glass_px(CarV i, bool painted) {
   clip(rng.x - length(i.w.xy - eye.xy));
   float night = saturate((0.04 - sun.z) / 0.14);
   float3 n = normalize(i.n);
@@ -3433,11 +3473,22 @@ float4 ps_model_glass(CarV i) : SV_Target {
   if (dot(n, V) < 0.0) n = -n;
   float fres = 0.04 + 0.96 * pow(1.0 - saturate(dot(n, V)), 5.0);
   float3 mirror = atmosphere(reflect(-V, n)) * lerp(0.35, 1.0, params.z);
-  float3 lit = i.c.rgb * light_at(n, i.w);
+  float3 base = i.c.rgb;
+  float through = i.c.a, pane = 1.0;
+  if (painted) {
+    float4 own = model_tex.Sample(model_samp, i.uvk.xy);
+    base = paint_mix(i.c.rgb, own.rgb);
+    through = i.c.a * own.a;
+    pane = saturate(own.a * 8.0);
+  }
+  float3 lit = base * light_at(n, i.w);
   float3 c = lerp(lit, mirror, saturate(fres + 0.15)) + i.c2 * (0.2 + 1.2 * night);
-  float a = saturate(i.c.a + fres * (1.0 - i.c.a));
+  float a = saturate(through + fres * (1.0 - through));
+  if (painted) a *= pane;
   return float4(with_haze(c, i.w, i.p.xy), a);
 }
+float4 ps_model_glass(CarV i) : SV_Target { return glass_px(i, false); }
+float4 ps_model_glass_tex(CarV i) : SV_Target { return glass_px(i, true); }
 // the light a train throws on the track ahead of it
 float4 ps_car_glow(CarV i) : SV_Target {
   clip(rng.x - length(i.w.xy - eye.xy));

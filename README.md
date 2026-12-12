@@ -8,7 +8,7 @@
 
 <br>
 
-<a href="https://github.com/adaihappyjan/NIMBY-3D/releases/latest/download/Nimby3D-0.1.1-win64.zip"><img src="https://img.shields.io/badge/Download-Nimby3D%200.1.1%20for%20Windows-2EE6C8?style=for-the-badge&labelColor=0B1220" alt="Download Nimby3D 0.1.1 for Windows" height="40"></a>
+<a href="https://github.com/adaihappyjan/NIMBY-3D/releases/latest/download/Nimby3D-0.2.0-win64.zip"><img src="https://img.shields.io/badge/Download-Nimby3D%200.2.0%20for%20Windows-2EE6C8?style=for-the-badge&labelColor=0B1220" alt="Download Nimby3D 0.2.0 for Windows" height="40"></a>
 
 <a href="https://store.steampowered.com/app/1134710/NIMBY_Rails/"><img src="https://img.shields.io/badge/NIMBY%20Rails-Steam-1b2838?style=flat-square&logo=steam&logoColor=white" alt="NIMBY Rails on Steam"></a>
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20(64--bit)-3A9BFF?style=flat-square" alt="Windows 10 or 11, 64-bit">
@@ -50,7 +50,9 @@ Keep playing as usual; drag with the middle mouse button whenever you want to lo
 <p align="center"><sub>An elevated line, its stations and the street below, with the traffic of the game's own map.</sub></p>
 
 > [!NOTE]
-> The pictures are for reference only. Shader packs, train models (they come with train mods) and player figures are not part of Nimby3D: install them yourself.
+**[What changed in 0.2.0](CHANGELOG.md)** · Station icons for NIMBY Rails 1.20, Nimby3D-chan v2 and textured train models.
+
+> The download includes one player figure, Nimby3D-chan v2, plus road vehicles and boats. Train models come from train mods. Shader packs and station icon packs are separate.
 
 ## Features
 
@@ -65,7 +67,7 @@ Terrain from the game's own elevation data, fields, forests and water by land co
 <td width="33%" valign="top">
 
 ### 🛤️ Your railway, built
-Ballast, sleepers and rails; viaducts on piers, tunnels and covered ramps; platforms, canopies, signals and footbridges at every station.
+Ballast, sleepers and rails; viaducts on piers, tunnels and covered ramps; platforms, canopies, signals and footbridges at every station. The name boards carry the icons of the station or of the lines that call there.
 
 </td>
 <td width="33%" valign="top">
@@ -91,7 +93,7 @@ Day and night follow the game's clock, with a real sun position, volumetric clou
 <td valign="top">
 
 ### 🚶 Walk and ride
-First and third person, with a VRM figure of your own if you like. Board a train with <kbd>R</kbd> and watch the line go by.
+Switch to third person to see Nimby3D-chan v2 or a VRM you choose. Board a train with <kbd>R</kbd> and watch the line go by.
 
 </td>
 </tr>
@@ -99,7 +101,7 @@ First and third person, with a VRM figure of your own if you like. Board a train
 <td valign="top">
 
 ### 🎛️ One-click manager
-Install & Play, refresh save data, auto-sync, disable, uninstall. It shows exactly which files it put in the game folder.
+Install & Play, refresh save data, auto-sync, disable, uninstall. It shows exactly which files it put in the game folder, and its **Check-up** says in plain words what the add-on loaded in your last game and what it refused.
 
 </td>
 <td valign="top">
@@ -119,7 +121,7 @@ Make 3D models for your own train mods, step by step, or import a model made in 
 
 ## Quick start
 
-**1.** [Download **Nimby3D-0.1.1-win64.zip**](https://github.com/adaihappyjan/NIMBY-3D/releases/latest/download/Nimby3D-0.1.1-win64.zip).
+**1.** [Download **Nimby3D-0.2.0-win64.zip**](https://github.com/adaihappyjan/NIMBY-3D/releases/latest/download/Nimby3D-0.2.0-win64.zip).
 
 **2.** Right-click the ZIP → **Extract All…**
 
@@ -158,14 +160,19 @@ Nimby3D draws a train with the 3D models its mod carries in a `nimby3d` folder; 
 - **Colours from the mod itself:** the unit's own top-view pictures sit beside the 3D preview; click to pick a colour, and line up doors and windows with them.
 - **Templates:** EMU car, coach, cab car, hood locomotive and box-cab electric, stretched to the unit's length and width, with three levels of detail.
 - **Import GLB:** bring in a model made in Blender. The guide's *Model it in Blender* section gives the axes, the export settings and a naming checklist.
+- **Textures:** pictures on a material's Base Color (PNG or JPEG packed into the `.glb`) come along and are drawn in the game: up to 16 a model, written at 1024 pixels a side unless you choose otherwise (2048 at most). Normal, roughness and emission maps are not used.
+- **Lighter levels made for you:** give one detailed model and the editor makes the two lighter levels of detail itself, down to about half and a sixth of the triangles, keeping the outline, the doors, the bogies and the lamps.
+- **No restart:** export while the game runs. The add-on notices the changed files and shows the new model a few seconds later.
 
 ## More
 
 <table>
-<tr><td width="24%" valign="top">🧍 <b>Your figure</b></td><td valign="top">Choose a VRM model of your own under <i>Player figure</i>. It is copied only into your game folder and never shared.</td></tr>
+<tr><td width="24%" valign="top">🧍 <b>Your figure</b></td><td valign="top">Nimby3D-chan v2 is the default. Choose your own VRM under <i>Player figure</i> or remove the figure. Updates keep your choice. Your VRM stays on your machine.</td></tr>
 <tr><td width="24%" valign="top">✨ <b>Shader packs</b></td><td valign="top">Experimental, NVIDIA only, off by default. The <i>Shader packs</i> page manages the Iris / OptiFine packs in <code>%APPDATA%\.minecraft\shaderpacks</code>: add one, choose it, set its options, or move it to the Recycle Bin.</td></tr>
 <tr><td width="24%" valign="top">⚙️ <b>Add-on settings</b></td><td valign="top">Every setting of the in-game panel, kept in <code>nimby3d.ini</code> in the game folder, with presets from Ultra to Minimal for slower PCs.</td></tr>
 <tr><td width="24%" valign="top">🎨 <b>Appearance</b></td><td valign="top">The palette button at the top right picks a look for Nimby3D (Classic, Lazy Afternoon, Sleepy, Night Shift). Each can take a picture of your own.</td></tr>
+<tr><td width="24%" valign="top">🩺 <b>Check-up</b></td><td valign="top">On the Home page: which mods, train lists and 3D models the add-on read in your last game, how many cars got their own model, and every file it refused, with the reason. <i>Copy report</i> gives a text for a bug report, without folder paths or your user name.</td></tr>
+<tr><td width="24%" valign="top">🔔 <b>New versions</b></td><td valign="top">A notice on the Home page when a newer release is on GitHub. Nimby3D asks at most once in 12 hours and sends nothing about you or your PC; <i>Check for new versions</i> on the <i>Add-on settings</i> page switches it off.</td></tr>
 <tr><td width="24%" valign="top">🌐 <b>Language</b></td><td valign="top">English and 简体中文, following Windows until you pick one.</td></tr>
 </table>
 
@@ -174,7 +181,7 @@ Nimby3D draws a train with the 3D models its mod carries in a `nimby3d` folder; 
 <details>
 <summary><b>Does Nimby3D change my saves or the game?</b></summary>
 <br>
-No. It only reads your saves, and it never changes the game's own files. It adds a few files to the game folder (ReShade's <code>dxgi.dll</code>, the add-on and its data) and lists them all. <b>Uninstall &amp; delete</b> removes exactly those files and nothing else.
+Nimby3D reads saves without writing to them. Installation adds ReShade’s <code>dxgi.dll</code>, the add-on and its data alongside the game. It leaves the game executable intact. ReShade installs graphics hooks inside the game process. The add-on reads live train data from memory and changes the displayed frame. See <a href="CHANGELOG.md#how-it-runs">How it runs</a>.
 </details>
 
 <details>
@@ -186,7 +193,13 @@ Nimby3D is not code-signed, so SmartScreen asks first: <b>More info → Run anyw
 <details>
 <summary><b>My trains are plain boxes</b></summary>
 <br>
-A train looks like its real self when its mod carries a 3D model in a <code>nimby3d</code> folder. Without one it is drawn as a car of the right length. You can make the model with the <b>Train editor</b>.
+A train looks like its real self when its mod carries a 3D model in a <code>nimby3d</code> folder. Without one it is drawn as a car of the right length. You can make the model with the <b>Train editor</b>. If the mod has a model and the train is still a box, the <b>Check-up</b> on the Home page says why: a file was refused, a limit was reached, or the game has not told Nimby3D yet which train it is.
+</details>
+
+<details>
+<summary><b>The station signs have no icons</b></summary>
+<br>
+Icons need a save of NIMBY Rails 1.20 and icons that are PNG files. A station's own icon comes first; without one the sign shows the icons of the lines that stop there, up to nine. The icons are read when the save's data is refreshed, so keep the icon mod installed (local or Workshop), and after changing an icon in the game, save and click <b>Refresh save data</b>. Older saves, SVG icons and stations without an icon keep a sign with the name alone.
 </details>
 
 <details>

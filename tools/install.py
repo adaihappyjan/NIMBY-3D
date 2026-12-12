@@ -26,8 +26,8 @@ Install adds exactly these files to the game folder and records them in nimby3d_
   the folder nimby3d_ambient (the traffic's and the boats' own 3D models, assets/ambient_vehicles:
   manifest.json and the GLB files it lists), and nimby3d_textures.bin (the surfaces' textures and the
   rooms seen through windows: CC0 materials of ambientCG and indoor panoramas of Poly Haven, made by
-  tools/make_textures.py), and nimby3d_avatar.vrm (the player's figure: a VRM model of the player's own,
-  chosen in the manager or given by N3D_AVATAR; never part of the package)
+  tools/make_textures.py), and nimby3d_avatar.vrm (the bundled Nimby3D-chan v2 figure or a custom
+  model chosen in the manager or supplied via N3D_AVATAR)
 
 Install works while the game is running: the add-on the game has loaded is renamed aside and
 the new one put in its place, so the change takes effect the next time the game starts.
@@ -40,7 +40,10 @@ Safety rules the code keeps (the install record, nimby3d_install.json, is the pr
   - ReShade.ini is written whole only when it is absent, or when the tool wrote it and it is
     unchanged since; otherwise only the keys the add-on needs and the file lacks are added, and
     remove takes back only those keys. ReShade's own logs and ReShadePreset.ini are deleted only
-    when they were not there before the first install and the ReShade being removed is this tool's.
+    when the ReShade being removed is this tool's and the record proves they were not there before
+    the first install; where it cannot (a list of what was there that an earlier version wrote
+    without looking), a log goes only if its first line shows this tool's ReShade wrote it, and
+    ReShadePreset.ini stays.
   - The save's data is exported into scratch files first; nothing in the game folder changes when
     the save cannot be read. Every file is recorded in the install record as soon as it is put.
   - A file the game holds open is renamed aside as <name>.old<N> (the first free N), recorded,
@@ -236,7 +239,7 @@ SOURCES = {
     "landcover_overview": ("N3D_LANDCOVER_OVERVIEW", "nimby3d_landcover.bin", lambda: PROJECT / "build" / "nimby3d_landcover.bin"),
     # the traffic's and the boats' own models (made by tools/make_ambient_models.py), copied as nimby3d_ambient
     "ambient": ("N3D_AMBIENT", "ambient_vehicles", lambda: PROJECT / "assets" / "ambient_vehicles"),
-    # the player's figure: a VRM model of the player's own, kept on this machine (never in the toolkit)
+    # Only the project's mascot is bundled. The player's own file stays local.
     "avatar": ("N3D_AVATAR", "nimby3d_avatar.vrm", lambda: tools_dir() / "avatar" / "Model.vrm"),
 }
 
@@ -538,7 +541,8 @@ def _write_atomic(path: Path, data: bytes) -> None:
 class Manifest:
     """nimby3d_install.json. "files" stays name -> SHA-256 as the first versions wrote it; the rest is
     new: "meta" (size, time, kind, where it came from), "history" (every SHA this tool put under a
-    name), "aside" (renamed-aside copies), "disabled", "reshade_ini", "preexisting", "avatar"."""
+    name), "aside" (renamed-aside copies), "disabled", "reshade_ini", "preexisting" (with "preexisting_seen"),
+    "avatar"."""
 
     def __init__(self, game: Path):
         self.game = Path(game)
@@ -1159,9 +1163,14 @@ def install(game=None, save=None, *, saves_dir=None, sources: dict | None = None
             # what ReShade writes beside its dll and is here before this tool's ReShade ever was: someone's own, kept by
             # remove. Asked of the ReShade, not of the record: choosing a figure (or turning a leftover add-on off) makes
             # a record before the first install does. A record that already knows a ReShade of this tool's but has no
-            # list is an earlier version's: as before, nothing of ReShade's counts as someone else's there.
+            # list is an earlier version's: what was here before that ReShade can no longer be seen, so its list is
+            # empty and not marked as seen (what remove makes of such a list: preexisting_proven).
             first = not man.known("dxgi.dll") and not man.legacy
             man.data["preexisting"] = [n for n in RESHADE_GENERATED + ["ReShade.ini"] if (game / n).exists()] if first else []
+            if first:
+                # the list was made by looking at the folder: only then does an empty one prove that nothing of
+                # ReShade's was here (preexisting_proven)
+                man.data["preexisting_seen"] = True
             man.data.setdefault("installed_at", _now())
         man.save()
         cleanup_aside(game, man)
@@ -1225,7 +1234,9 @@ def _install_avatar(game: Path, man: Manifest, running: bool, sources, step) -> 
         if not src.exists():
             return "kept (the chosen file is no longer there)" if dst.exists() else "none (the chosen file is no longer there)"
         return put_large(game, man, src, AVATAR_NAME, running, "avatar", step, 0.92, 0.99)
-    src, _ = source("avatar", sources)
+    src, origin = source("avatar", sources)
+    if dst.exists() and origin == "payload" and not man.is_ours(AVATAR_NAME, dst):
+        return "kept the one already there (not put there by this tool)"
     if dst.exists() and AVATAR_NAME not in man.files and not man.legacy:
         return "kept the one already there (not put there by this tool)"
     if src is None or not src.exists():
@@ -1496,7 +1507,7 @@ def clear_avatar(game=None, *, log=print, progress=None) -> dict:
     man = Manifest(game).check()
     dst = game / AVATAR_NAME
     if dst.exists():
-        if AVATAR_NAME not in man.files and not man.legacy:
+        if not man.is_ours(AVATAR_NAME, dst) and not man.legacy:
             raise InstallError("avatar_not_ours", "nimby3d_avatar.vrm was not put there by this tool; delete it yourself if you want it gone")
         try:
             dst.unlink()
@@ -1528,6 +1539,88 @@ def _foreign_proxies(game: Path, man: Manifest) -> list[str]:
         if p.exists() and not (n == "dxgi.dll" and man.is_ours(n, p)):
             out.append(n)
     return out
+
+
+def preexisting_proven(man: Manifest) -> bool:
+    """Whether the record proves which of ReShade's own files were in the game folder before this tool's ReShade.
+
+    Its "preexisting" list does when it was made by looking at the folder, which shows in one of three ways: the list
+    names something; the record says so ("preexisting_seen", written beside a list that install made by looking); or
+    the list stands before "format" in the record, which is where it lands when the first install itself made the
+    record (a record keeps the order its keys were first written in). A record of the first versions (legacy) is as
+    it always was: nothing of ReShade's counted as someone else's there.
+
+    What is left is an empty or missing list in a record that was already there when the list was written. 0.1.0
+    wrote the list empty into every such record without looking - also when the record was there only because a
+    figure had been chosen, or a leftover add-on turned off, before the first install - so that list says nothing
+    about a ReShadePreset.ini or a ReShade log the player had."""
+    if man.legacy:
+        return True
+    pre = man.data.get("preexisting") if man.exists else None
+    if not isinstance(pre, list):
+        return False
+    if pre or man.data.get("preexisting_seen") is True:
+        return True
+    keys = list(man.data)
+    return "format" in keys and keys.index("preexisting") < keys.index("format")
+
+
+def file_version(path: Path) -> str | None:
+    """The version in a program file's version resource ("6.8.0.2155"); None when it has none or cannot be read."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        ver = ctypes.WinDLL("version", use_last_error=True)
+        ver.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+        ver.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+        ver.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+        ver.GetFileVersionInfoW.restype = wintypes.BOOL
+        ver.VerQueryValueW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.UINT)]
+        ver.VerQueryValueW.restype = wintypes.BOOL
+        size = ver.GetFileVersionInfoSizeW(str(path), None)
+        if not size:
+            return None
+        buf = ctypes.create_string_buffer(size)
+        if not ver.GetFileVersionInfoW(str(path), 0, size, buf):
+            return None
+        at, n = ctypes.c_void_p(), wintypes.UINT()
+        if not ver.VerQueryValueW(buf, "\\", ctypes.byref(at), ctypes.byref(n)) or n.value < 16 or not at.value:
+            return None
+        signature, _, ms, ls = (ctypes.c_uint32 * 4).from_address(at.value)  # VS_FIXEDFILEINFO
+        if signature != 0xFEEF04BD:
+            return None
+        return f"{ms >> 16}.{ms & 0xFFFF}.{ls >> 16}.{ls & 0xFFFF}"
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+# how a ReShade log begins: "... Initializing crosire's ReShade version '6.8.0.2155' (64-bit) loaded from '<dll>' into '<exe>' ..."
+_RESHADE_LOG_HEAD = re.compile(r"ReShade version '([^'\r\n]+)'[^\r\n]*? loaded from '([^\r\n]+?)' into '")
+
+
+def reshade_log_is_ours(game: Path, man: Manifest, name: str) -> bool:
+    """Whether a ReShade log in the game folder itself shows that this tool's ReShade wrote it: its first line names
+    the very version of a dxgi.dll the record proves to be this tool's, loaded as dxgi.dll from this folder, and the
+    file was written after this tool first installed here. (For a record whose "preexisting" list proves nothing.)
+    Anything that cannot be read or does not fit is not proof."""
+    try:
+        ours = {file_version(p) for p in (game / "dxgi.dll", game / _disabled_name("dxgi.dll")) if man.is_ours("dxgi.dll", p)} - {None}
+        if not ours:
+            return False
+        path = game / name
+        with open(path, "rb") as f:
+            head = f.read(4096).decode("utf-8", errors="replace")
+        m = _RESHADE_LOG_HEAD.search(head.split("\n", 1)[0])
+        if not m or m.group(1) not in ours:
+            return False
+        dll = Path(m.group(2))
+        if dll.name.lower() != "dxgi.dll" or os.path.normcase(os.path.normpath(str(dll.parent))) != os.path.normcase(os.path.normpath(str(game))):
+            return False
+        first = datetime.datetime.fromisoformat(str(man.data.get("installed_at"))).timestamp()
+        return path.stat().st_mtime > first
+    except (OSError, ValueError, OverflowError):
+        return False
 
 
 def remove_plan(game=None, *, purge: bool = False) -> dict:
@@ -1576,15 +1669,21 @@ def remove_plan(game=None, *, purge: bool = False) -> dict:
             add(edit, "ReShade.ini", "strip_keys", keys=[f"[{s}] {k}" for s, k, _ in rec["added"]])
         else:
             add(keep, "ReShade.ini", "not_ours" if rec.get("mode") in ("merged", "foreign") else "in_use_by_other_reshade")
-    pre = set(man.data.get("preexisting") or [])
+    pre = man.data.get("preexisting")
+    pre = {n for n in pre if isinstance(n, str)} if isinstance(pre, list) else set()
+    proven = preexisting_proven(man)
     for name in RESHADE_GENERATED:
         seen.add(name)
         if not (game / name).exists():
             continue
-        if man.exists and reshade_ours and not proxies and name not in pre:
+        if not (man.exists and reshade_ours and not proxies) or name in pre:
+            add(keep, name, "not_ours" if name in pre or proxies else "no_record")
+        elif proven or (name != "ReShadePreset.ini" and reshade_log_is_ours(game, man, name)):
             add(delete, name, "reshade_generated")
         else:
-            add(keep, name, "not_ours" if name in pre or proxies else "no_record")
+            # the record cannot say whether this was here before the tool's ReShade, and the file does not show that
+            # the tool's ReShade wrote it (nothing in a ReShadePreset.ini ever does): it may be the player's, so it stays
+            add(keep, name, "no_record", unproven=True)
     # the add-on and what it was installed with
     names = set(INSTALLED) - {"dxgi.dll", "ReShade.ini", MANIFEST_NAME}
     names |= {n for n in man.files if "/" not in n}
@@ -1681,13 +1780,16 @@ def remove(game=None, *, purge: bool = False, log=print, progress=None) -> dict:
                 man.path.unlink()
                 removed.append(MANIFEST_NAME)
     for e in plan["keep"]:
-        if e["reason"] in ("not_ours", "no_record", "in_use_by_other_reshade"):
+        if e.get("unproven"):
+            log(Msg("kept_file", "kept {name} (the install record does not prove it came with this tool; delete it yourself if it is not yours)", name=e["name"]))
+        elif e["reason"] in ("not_ours", "no_record", "in_use_by_other_reshade"):
             log(Msg("kept_file", "kept {name} (not installed by this tool)", name=e["name"]))
     step(1.0, "done")
     log(Msg("removed", "removed: {names}", names=", ".join(removed) if removed else "nothing to remove"))
     if failed:
         log(Msg("remove_failed", "could not delete: {names}", names=", ".join(f["name"] for f in failed)))
-    return {"game": str(game), "removed": removed, "failed": failed, "kept": [e["name"] for e in plan["keep"]]}
+    return {"game": str(game), "removed": removed, "failed": failed, "kept": [e["name"] for e in plan["keep"]],
+            "unproven": [e["name"] for e in plan["keep"] if e.get("unproven")]}
 
 
 # ---------------------------------------------------------------- status
@@ -1850,9 +1952,14 @@ def status(game=None, *, saves_dir=None, sources: dict | None = None, save=None,
     out["data"] = data
     av = g / AVATAR_NAME
     rec = man.data.get("avatar") or {}
+    default, origin = source("avatar", sources)
+    bundled = origin == "payload" and not rec.get("source") and not rec.get("cleared")
+    model = (man.data["meta"].get(AVATAR_NAME) or {}).get("src") or {}
+    managed = AVATAR_NAME in man.files and man.is_ours(AVATAR_NAME, av)
     out["avatar"] = {"present": av.exists(), "size": av.stat().st_size if av.exists() else None, "name": rec.get("name"),
-                     "source": rec.get("source"), "ours": AVATAR_NAME in man.files or man.legacy, "cleared": bool(rec.get("cleared")),
-                     "default_available": bool(source("avatar", sources)[0])}
+                     "mascot": bundled and (not av.exists() or (managed and model.get("path") == str(default))),
+                     "source": rec.get("source"), "ours": managed or man.legacy, "cleared": bool(rec.get("cleared")),
+                     "default_available": bool(default)}
     logs = []
     for n in ("nimby3d_probe.log", "ReShade.log"):
         p = g / n

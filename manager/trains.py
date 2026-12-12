@@ -208,6 +208,27 @@ def _refusal(lod, reason: str) -> dict:
     return _pair(f"LOD{lod}: the add-on would refuse it ({reason})", f"LOD{lod}：附加组件会拒绝它（{_READER_ZH.get(reason, reason)}）")
 
 
+def _heavy(lod: int, how: dict) -> dict:
+    """The warning for a LOD1 or LOD2 made from LOD0 that could not be brought down to its number of triangles:
+    what stands in the way, and what the player can do about it. `how`: glbimport's account of that level."""
+    n, target, limit = how["triangles"], how["target"], how["limit"]
+    if limit <= 0:
+        en = (f"LOD{lod} made from LOD0 has {n:,} triangles and is not simplified, because the distance its surface may move by (import.lod{lod}_cell) is 0: "
+              "leave that field empty, or enter a distance in metres")
+        zh = (f"由 LOD0 自动生成的 LOD{lod} 有 {n:,} 个三角形，没有做简化，因为表面允许移动的距离（import.lod{lod}_cell）为 0："
+              "请把该项留空，或填一个以米计的距离")
+    else:
+        en = (f"LOD{lod} made from LOD0 still has {n:,} triangles (the aim was {target:,}): what is left cannot be merged further without moving the surface by more than "
+              f"{limit:.3g} m, and its separate pieces are too large to leave out. Allow more (import.lod{lod}_cell, e.g. {limit * 2:.2g}), "
+              f"leave out larger parts (import.lod{lod}_drop_below, or name small parts detail_*), "
+              f"or export a simpler LOD{lod} from Blender (a Decimate modifier) and choose it as LOD{lod}'s file")
+        zh = (f"由 LOD0 自动生成的 LOD{lod} 仍有 {n:,} 个三角形（目标是 {target:,}）：剩下的部分若再合并，表面移动就会超过 {limit:.3g} 米，"
+              f"而其中独立的小块又大到不能略去。可以放宽允许的移动距离（import.lod{lod}_cell，比如 {limit * 2:.2g}），"
+              f"略去更大的零件（import.lod{lod}_drop_below，或把小零件命名为 detail_*），"
+              f"或者从 Blender 导出一个简化的 LOD{lod}（减面修改器）并把它选为 LOD{lod} 的文件")
+    return {"path": f"import.lod{lod}_cell", "en": en, "zh": zh}
+
+
 def _why(ex: BaseException) -> tuple:
     """(en, zh): what stopped a model from being built."""
     text = str(ex)
@@ -238,6 +259,7 @@ class TrainsApi:
         self.ctx = ctx
         self._lock = threading.Lock()
         self._cache: dict = {}   # (spec key, lod) -> preview payload; spec key -> stats
+        self._textures: dict = {}   # a texture's hash -> the texture, for the page to ask for the picture of one a preview names
         self._export_lock = threading.Lock()
 
     # ------------------------------------------------------------ helpers
@@ -393,13 +415,20 @@ class TrainsApi:
         st = c.m.stats()
         data = gov_bytes(c)
         st["bytes"] = len(data)
+        painted = {t["texture"].sha256: t["texture"] for t in (getattr(c, "textures", None) or {}).values()}
+        if painted:
+            st["textures"] = len(painted)
+            st["texture_bytes"] = sum(len(t.png) for t in painted.values())
         # as the add-on would take this level of a model as long as the spec says (None: it would)
         refusal = level_refusal(data, spec["length"])
-        extra = {"report": getattr(c, "report", None), "warnings": getattr(c, "warnings", None), "refusal": refusal}
+        extra = {"report": getattr(c, "report", None), "warnings": getattr(c, "warnings", None), "refusal": refusal, "made": getattr(c, "made", None)}
         with self._lock:
-            if len(self._cache) > 48:
+            # (the textures the previews kept name stay to be asked for: they go when the previews go)
+            if len(self._cache) > 48 or len(self._textures) > 256:
                 self._cache.clear()
+                self._textures.clear()
             self._cache[key] = (payload, st, extra)
+            self._textures.update(painted)
         return payload, st, extra
 
     # ------------------------------------------------------------ examples and specs
@@ -476,12 +505,14 @@ class TrainsApi:
             payload, _, _ = self._cached_build(s, lod)
             stats = []
             refusals = []
+            made = []
             report = None
             warnings = list(pr["warnings"])
             for lv in range(3):
                 _, st, extra = self._cached_build(s, lv)
                 stats.append({"lod": lv, **st})
                 refusals.append(extra.get("refusal"))
+                made.append(extra.get("made"))
                 if lv == 0 and extra.get("report") is not None:
                     report = extra["report"]
                     warnings += [{"path": "import", **w} for w in extra.get("warnings") or []]
@@ -500,11 +531,10 @@ class TrainsApi:
                 over = True
             if refusal and not over:
                 limits.append(_refusal(st["lod"], refusal))
-        if report is not None:
-            lods = list((s.get("import") or {}).get("lods") or []) + [None, None]
-            if not lods[1] and stats[1]["triangles"] >= stats[0]["triangles"] * 0.9:
-                warnings.append({"path": "import.lods", "en": "LOD1 made from LOD0 is hardly lighter: export a simpler LOD1 from Blender (a Decimate modifier), name small parts detail_*, or merge vertices further apart",
-                                 "zh": "由 LOD0 自动生成的 LOD1 几乎没有变轻：从 Blender 导出一个简化的 LOD1（减面修改器），把小零件命名为 detail_*，或加大顶点合并间距"})
+        for lv, how in enumerate(made):
+            # A level made from LOD0 that is still well above what it was to come down to: the model does not give.
+            if how and how["triangles"] > how["target"] * 1.25:
+                warnings.append(_heavy(lv, how))
         budget = (15000, 8000, 2500)
         for st in stats:
             if st["triangles"] > budget[st["lod"]] * 2:
@@ -513,21 +543,56 @@ class TrainsApi:
         return {"mesh": payload, "stats": stats, "warnings": warnings, "limits": limits, "report": report,
                 "length": s["length"], "width": s["width"], "height": s.get("height")}
 
+    def texture(self, id=None) -> dict:
+        """The picture of a texture a preview names ("textures"[k]["id"]), as the file an export writes: the page
+        asks for each once and keeps it, so a preview made again for another colour brings no picture with it."""
+        with self._lock:
+            t = self._textures.get(id) if isinstance(id, str) else None
+        if t is None:
+            raise TrainsError("this texture is not kept any more: make the preview again", "这张贴图已经不在缓存里：请重新生成预览")
+        return {"id": t.sha256, "mime": "image/png", "width": t.width, "height": t.height, "data": base64.b64encode(t.png).decode("ascii")}
+
     # ------------------------------------------------------------ the mod's sprite, and imports
-    def unit_sprite(self, folder, unit_id) -> dict:
+    def unit_sprite(self, folder=None, unit_id=None) -> dict:
         """The pictures the game draws a unit with (mod.txt tex_base, tex_top, tex_decors): top views,
         the car's front at the left, tex_m_width metres across the whole picture (the car spans
         length / tex_m_width of it from the left), tex_m_height metres down it. Each picture once for
         each kind, at most MAX_SPRITE_LAYERS of them and MAX_SPRITE_TOTAL bytes: the rest are named
-        in "skipped"."""
+        in "skipped"; a name that leads to no picture (no such file inside the mod, one that cannot be
+        read, not a PNG or JPEG, larger than MAX_SPRITE) is in "missing". Whatever goes wrong is a
+        TrainsError (both languages): the page always has a sentence to show."""
+        try:
+            return self._unit_sprite(folder, unit_id)
+        except TrainsError:
+            raise
+        except Exception as ex:  # noqa: BLE001 - a mod folder is data from anywhere
+            en, zh = _why(ex)
+            raise TrainsError(f"the unit's pictures could not be read: {en}", f"读不了该车辆的贴图：{zh}") from None
+
+    def _unit_sprite(self, folder, unit_id) -> dict:
+        if isinstance(folder, os.PathLike):
+            folder = os.fspath(folder)
+        if not isinstance(folder, str) or not folder.strip():
+            raise TrainsError("no mod folder was given", "没有给出模组文件夹")
+        if isinstance(unit_id, int) and not isinstance(unit_id, bool):
+            unit_id = str(unit_id)
+        if not isinstance(unit_id, str) or not unit_id:
+            raise TrainsError("no unit id was given", "没有给出车辆 id")
         f = Path(self._path(folder, "the folder", "文件夹"))
         mt = f / "mod.txt"
         if not mt.is_file():
             raise TrainsError(f"{f} is not a mod folder (there is no mod.txt in it)", f"{f} 不是模组文件夹（里面没有 mod.txt）")
-        units = modcheck.read_mod_txt(mt)["units"]
-        u = next((x for x in units if x["id"] == str(unit_id)), None)
+        try:
+            listed = modcheck.read_mod_txt(mt)
+        except OSError as ex:
+            raise TrainsError(f"mod.txt cannot be read: {ex.strerror or ex}", f"读不了 mod.txt：{ex.strerror or ex}") from None
+        if listed["too_large"]:
+            raise TrainsError("mod.txt is larger than 4 MB: the add-on does not read it, so its units are not known here either",
+                              "mod.txt 超过 4 MB：附加组件不会读它，所以这里也不知道其中的车辆")
+        u = next((x for x in listed["units"] if x["id"] == unit_id), None)
         if u is None:
-            raise TrainsError(f"mod.txt has no [TrainUnit] with id={unit_id}", f"mod.txt 里没有 id={unit_id} 的 [TrainUnit]")
+            shown = unit_id if len(unit_id) <= 80 else unit_id[:80] + "..."
+            raise TrainsError(f"mod.txt has no [TrainUnit] with id={shown}", f"mod.txt 里没有 id={shown} 的 [TrainUnit]")
         layers, missing, skipped = [], [], []
         seen = set()
         total = looked = 0
@@ -930,6 +995,17 @@ class TrainsApi:
             if refused:
                 raise TrainsError(f"the model of {uid} would not load in the game, so nothing was written: " + "; ".join(r["en"] for r in refused),
                                   f"{uid} 的模型在游戏里加载不了，所以什么都没有写入：" + "；".join(r["zh"] for r in refused))
+            for en, zh in out.get("texture_notes") or ():
+                warnings.append(_pair(f"{uid}: {en}", f"{uid}：{zh}"))
+            for name in out.get("textures") or ():
+                # (a texture file is named by what it holds: one that is there already is the same picture, and is
+                # neither written again nor put into the backup)
+                data = out["files"][name]
+                with contextlib.suppress(OSError):
+                    there = target / name
+                    if there.is_file() and there.stat().st_size == len(data) and there.read_bytes() == data:
+                        del out["files"][name]
+                        keep.add(name.lower())
             files.update(out["files"])
             entry = out["entry"]
             imp = _import_paths(sp)
@@ -1045,7 +1121,8 @@ class TrainsApi:
             for m in replaced:
                 own = _own_pattern(m["unit_id"])
                 for n in _named(m):
-                    if plain_name(n) and own.match(n) and n.lower() not in seen:
+                    # (a texture file belongs to whichever models name it: it goes when the last of them does)
+                    if plain_name(n) and (own.match(n) or _OWN_TEXTURE.match(n)) and n.lower() not in seen:
                         out.append(n)
                         seen.add(n.lower())
             return out
@@ -1143,7 +1220,8 @@ class TrainsApi:
                   f"({len(written)} files{', backup in ' + str(backup_dir) if backup_dir else ''})")
         return {"folder": str(mod), "nimby3d": str(target), "source_workshop_id": source, "location": where["location"],
                 "written": written, "removed": removed, "backup": str(backup_dir) if backup_dir else None,
-                "models": [{"unit_id": e["unit_id"], "triangles": [v["triangles"] for v in e["variants"]]} for e in entries],
+                "models": [{"unit_id": e["unit_id"], "triangles": [v["triangles"] for v in e["variants"]],
+                            "textures": len({t["file"] for v in e["variants"] for t in v.get("textures") or ()})} for e in entries],
                 "warnings": warnings, "check": check}
 
     def _prune_backups(self, keep: int = KEEP_BACKUPS) -> list:
@@ -1171,12 +1249,14 @@ def _unit_of(model: dict):
 
 
 def _named(model: dict) -> list:
-    """Every file name a manifest entry lists (its levels' meshes, GLBs and rigs, its spec, its sources)."""
+    """Every file name a manifest entry lists (its levels' meshes, GLBs, rigs and textures, its spec, its sources)."""
     out = []
     variants = model.get("variants")
     for v in variants if isinstance(variants, list) else []:
         if isinstance(v, dict):
             out += [v[k] for k in ("native_mesh", "glb", "rig") if isinstance(v.get(k), str)]
+            textures = v.get("textures")
+            out += [t["file"] for t in (textures if isinstance(textures, list) else []) if isinstance(t, dict) and isinstance(t.get("file"), str)]
     if isinstance(model.get("spec"), str):
         out.append(model["spec"])
     sources = model.get("sources")
@@ -1185,6 +1265,8 @@ def _named(model: dict) -> list:
 
 
 _OWN_TAILS = [f"_lod{n}{ext}" for n in range(3) for ext in (".gov", ".glb", ".rig.json")] + [SPEC_SUFFIX] + [f"_source_lod{n}.glb" for n in range(3)]
+# a texture file of this exporter's making (trainmodel/images.py, file_name): named by what it holds, for no unit in particular
+_OWN_TEXTURE = re.compile(r"tex_[0-9a-f]{24}\.png\Z", re.I)
 
 
 def _own_names(stem: str) -> set:
@@ -1309,8 +1391,8 @@ def _image_info(data: bytes):
         return "image/png", w, h
     if data[:3] == b"\xff\xd8\xff":
         i = 2
-        while i + 9 < len(data):
-            if data[i] != 0xFF:
+        for _ in range(1000):   # (a picture's size comes within its first few segments)
+            if i + 9 >= len(data) or data[i] != 0xFF:
                 break
             marker, size = data[i + 1], struct.unpack(">H", data[i + 2:i + 4])[0]
             if marker in (0xC0, 0xC1, 0xC2):
@@ -1340,6 +1422,23 @@ _ZH = [
     ('the manifest has no "models" list', 'manifest 里没有 "models" 列表'),
     ("another model for this unit comes first", "manifest 里同一车辆的另一个模型排在前面，这个永远不会被用到"),
     ("skipped without a word", "被附加组件直接跳过：需要 unit_id（不超过 256 字节）、大于 0 的 length_m 和 variants 列表"),
+    # a level's textures (trainmodel/modcheck.py, _read_paint): none of these takes the model away
+    ("'s textures is not a list", "这一级的贴图清单不是列表：它的材质都保持纯色"),
+    ("list names more textures than a level may", "这一级列出的贴图超过 256 条：后面的不会读"),
+    ("is skipped: it needs a material's number", "这一条贴图被跳过：需要材质编号、普通的文件名和哈希；铺法只能是 repeat、clamp 或 mirror，factor 须为 4 个 0 到 1 的数"),
+    ("is skipped: it names material", "这一条贴图被跳过：它指的材质在这一级里不存在"),
+    ("is given a texture a second time", "这一条贴图被跳过：同一个材质给了两次贴图，只用第一次的"),
+    ("the model names more texture files than a model may", "这个模型用的贴图文件超过 16 个：其余的材质保持纯色"),
+    ("it cannot be read; the material keeps", "这个贴图文件读不了：该材质保持纯色"),
+    ("it is larger than a texture's file may be", "这个贴图文件超过 24 MB：该材质保持纯色"),
+    ("its hash differs); the material keeps", "这个贴图文件和 manifest 里写的不是同一个（哈希不同）：该材质保持纯色"),
+    ("it is not a PNG file", "这个贴图不是 PNG 文件：该材质保持纯色"),
+    ("it is more than 2048 pixels a side", "这个贴图每边超过 2048 像素：该材质保持纯色"),
+    ("it is not a PNG of 8 bits a channel", "这个贴图不是每通道 8 位、RGB 或 RGBA、非隔行的 PNG：该材质保持纯色"),
+    ("it is a PNG file", "这个贴图文件是坏的：该材质保持纯色"),
+    ("it is a texture of no size", "这个贴图文件是坏的：该材质保持纯色"),
+    ("the textures kept before it fill the memory", "此前读到的贴图已经占满贴图可用的内存（512 MB）：该材质保持纯色"),
+    ("as much as is read (2048 MB); the material keeps", "此前读入的文件已达上限（2048 MB）：这个贴图不会读，该材质保持纯色"),
 ]
 
 

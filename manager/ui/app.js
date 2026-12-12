@@ -10,13 +10,13 @@
       "act.addon_settings": "插件设置", "act.manage_packs": "管理光影包",
       "packs.now_on": "正在使用：{name}", "packs.now_off": "光影包已关闭", "packs.now_missing": "选中的光影包不在文件夹里：{name}",
       "cf.ok": "确定", "cf.cancel": "取消",
-      "skin.button": "外观", "skin.title": "外观", "skin.lead": "选一套外观：配色和 Nimby3D酱的立绘。浅色 / 深色仍可以用旁边的按钮切换。",
+      "skin.button": "外观", "skin.title": "外观", "skin.lead": "选一套外观：配色和 NIMBY3D 娘的立绘。浅色 / 深色仍可以用旁边的按钮切换。",
       "skin.note": "可以给每套外观换上你自己的图（PNG、WebP 或 JPG，最大 8 MB，比如约稿的立绘）。图片会复制到 Nimby3D 自己的设置文件夹里。",
       "skin.close": "完成", "skin.replace": "换图…", "skin.restore": "恢复默认图", "skin.own": "你的图", "skin.pick_title": "选择一张图（PNG、WebP 或 JPG）", "skin.images": "图片",
       "skin.classic": "经典", "skin.afternoon": "午后", "skin.sleepy": "困困", "skin.nightshift": "夜班",
       "skin.classic_sub": "原来的样子，没有人物", "skin.afternoon_sub": "奶油与晴空", "skin.sleepy_sub": "薰衣草与薄荷", "skin.nightshift_sub": "深夜与霓虹",
       "skin.replaced": "已换上你的图", "skin.restored": "已恢复默认图",
-      "about.mascot_credit": "Nimby3D酱 立绘：为 Nimby3D 用 OpenAI 图像生成制作（AI 生成）。可以在“外观”里换成你自己的图。",
+      "about.mascot_credit": "在“外观”里可以替换 NIMBY3D 娘的立绘。",
       "err.bad_skin": "没有这套外观：{skin}", "err.bad_picture": "{name} 不是 PNG、WebP 或 JPG 图片。", "err.picture_too_big": "{name} 超过 {mb} MB。",
       "err.picture_size": "{name} 是 {w}×{h} 像素：每边要在 {lo} 到 {hi} 之间。",
       "log.pack_imported": "已添加光影包：{name}", "log.pack_removed": "已把光影包移到回收站：{name}", "log.pack_chosen": "光影包：{name}（nimby3d.ini）",
@@ -103,6 +103,7 @@
       "data.from": "来自存档", "data.source": "使用", "data.none": "尚未导出", "data.exported": "{when}导出", "data.auto": "自动：最新存档",
       "data.auto_name": "自动：最新存档 · {name}", "data.pinned": "固定：{name}", "data.stale": "有更新的存档", "data.stations": "车站",
       "data.nodes": "轨道节点", "data.platforms": "站台", "data.signals": "信号机", "data.no_saves": "没有存档",
+      "avatar.mascot": "NIMBY3D 娘 v2", "avatar.included": "安装时会自动添加，也可以选择自己的 VRM。",
       "avatar.none_title": "未设置人物模型", "avatar.none": "第三人称视角里看不到自己的人物。选择一个 VRM 模型即可。",
       "avatar.cleared": "已移除；安装时不会自动放回。", "avatar.meta": "{size} · 下次启动游戏时载入", "avatar.hand": "不是 Nimby3D 放进去的",
       "avatar.note": "VRM 模型的版权归原作者所有。Nimby3D 只把它复制到你自己的游戏文件夹，不会分发。",
@@ -133,7 +134,7 @@
       "err.avatar_not_ours": "这个 nimby3d_avatar.vrm 不是 Nimby3D 放进去的，请手动删除。", "err.busy": "正在进行另一项操作，请稍候。",
       "err.bad_folder": "这个文件夹里没有 NimbyRails.exe。", "err.bad_save": "{name} 不是 NIMBY Rails 存档（.nimbyrails5）。",
       "err.no_dialog": "无法打开文件选择窗口。", "err.watch_elsewhere": "另一个程序已经在同步存档（进程 {pid}）。",
-      "err.unexpected": "出现意外错误：{message}", "err.offline": "与 Nimby3D 后台的连接断开了。", "err.token": "会话已失效，请重新打开 Nimby3D。",
+      "err.unexpected": "出现意外错误：{message}", "err.offline": "与 Nimby3D 后台的连接断开了。", "err.token": "会话已失效，请重新打开 Nimby3D。", "err.no_such_call": "Nimby3D 的后台不认识这项请求：{name}",
       "rm.title": "卸载并删除 Nimby3D？", "rm.lead": "下面列出的文件会从游戏文件夹中删除。游戏本身的文件不会被动。",
       "rm.delete": "将删除", "rm.edit": "将修改", "rm.keep": "保留", "rm.total": "共 {n} 项 · {size}",
       "rm.purge": "同时删除插件的设置和学习到的数据（nimby3d.ini、nimby3d_units.txt、截图转储等）", "rm.saves": "存档不会被修改",
@@ -145,7 +146,7 @@
       "path.title": "游戏文件夹", "path.lead": "输入 NIMBY Rails 的安装文件夹（里面有 NimbyRails.exe）。", "path.ok": "使用这个文件夹",
       "foot.safe": "只读取存档 · 只删除自己安装的文件", "foot.browser": "浏览器模式",
       "rel.now": "刚刚", "rel.min": "{n} 分钟前", "rel.hour": "{n} 小时前", "rel.day": "{n} 天前",
-      "fatal.title": "无法连接到 Nimby3D 后台", "fatal.body": "请关闭这个页面，重新运行 Nimby3D.cmd。",
+      "fatal.title": "无法连接到 Nimby3D 后台", "fatal.body": "请关闭这个页面，重新运行 Nimby3D.exe。",
       // lines of tools/install.py (by their key)
       "log.exporting": "读取存档 {save}", "log.put": "{name}：{result}",
       "log.no_dem": "游戏文件夹里没有地形文件（resources/maps/dem400.pmtiles），nimby3d_dem.bin 保持不变",
@@ -162,6 +163,34 @@
       "log.avatar_set_running": "人物模型：{name}（{size} MB），下次启动游戏时载入", "log.avatar_cleared": "已移除人物模型",
       "log.kept_file": "保留 {name}（不是本工具安装的）", "log.removed": "已删除：{names}", "log.remove_failed": "无法删除：{names}",
       "log.ini_stripped": "ReShade.ini：移除了本工具添加的设置，保留你的设置",
+      // the check-up: what the add-on did in the last game session (health)
+      "card.health": "体检", "health.refresh": "重新读取", "health.copy": "复制报告", "health.copied": "已复制", "health.copy_failed": "复制失败",
+      "health.copy_manual": "没能自动复制。完整报告已在下面显示并选中，按 Ctrl+C 就能复制。",
+      "health.show_text": "查看完整报告", "health.hide_text": "收起完整报告", "health.loading": "正在读取插件的日志…",
+      "health.no_game.title": "还没有找到游戏", "health.no_game.body": "找到 NIMBY Rails 之后，这里会告诉你上次游戏时插件读取了什么、画了什么。",
+      "health.no_log.title": "还没有可以报告的内容", "health.no_log.body": "游戏文件夹里还没有插件的日志。装好 Nimby3D 后进游戏玩一次，再回到这里看看。",
+      "health.old_addon.title": "这份日志来自旧版插件", "health.old_addon.body": "游戏文件夹里的日志是旧版插件写的，它还不会报告这些内容。更新插件后进游戏玩一次，再回来看。",
+      "health.failed.title": "体检报告没能读出来", "health.unknown.title": "这份体检报告显示不了", "health.unknown.body": "后台给出了这个页面不认识的状态（{state}）。",
+      "health.badge.good": "一切正常", "health.badge.warn": "有需要留意的地方", "health.badge.bad": "发现问题",
+      "health.when": "日志时间：{when}", "health.running": "游戏运行中", "health.addon": "插件 {v}",
+      "when.today": "今天 {time}", "when.yesterday": "昨天 {time}",
+      "health.n.mods": "读取的模组", "health.n.units": "车辆种类", "health.n.models": "三维模型", "health.n.cars": "画出的车厢",
+      "health.own": "{n} 节用自己的模型", "health.generic": "{n} 节用通用模型",
+      "health.issues": "问题", "health.issues_more": "显示全部 {n} 条", "health.issues_less": "收起", "health.no_mod": "不属于某个模组", "health.summary_none": "这份报告里没有总结。",
+      "health.unlisted": "另外还有 {n} 条，日志里没有逐条列出。",
+      // a newer Nimby3D on GitHub (update_check). Not hero.update.* and pill.update: those are a newer add-on, ready to be installed into the game.
+      "newver.title": "Nimby3D {latest} 已经发布，你现在用的是 {current}", "newver.sub": "下载地址和更新内容都在 GitHub 的发布页面上。",
+      "newver.open": "打开发布页面", "newver.notes": "更新内容", "newver.later": "以后再说",
+      "ver.title": "版本", "ver.current": "当前版本", "ver.latest": "已知的最新版本", "ver.checked": "上次检查", "ver.never": "从未检查",
+      "ver.check": "立即检查", "ver.checking": "正在向 GitHub 查询…", "ver.badge.newer": "有新版本", "ver.badge.latest": "已是最新",
+      "ver.out.never": "还没有检查过。", "ver.out.latest": "你用的已经是最新版本。", "ver.out.newer": "Nimby3D {latest} 已经发布。",
+      "ver.out.off": "检查新版本的功能已关闭：Nimby3D 不会向 GitHub 查询。想检查的话，请先把它打开。",
+      "ver.out.offline": "连不上 GitHub。请检查网络后再试。", "ver.out.rate_limited": "GitHub 暂时不再接受来自这个网络的请求。请过一小时左右再试。",
+      "ver.out.bad_reply": "GitHub 有回应，但内容 Nimby3D 读不懂。请稍后再试。", "ver.out.error": "检查没有成功（{error}）。",
+      "ver.auto_on": "Nimby3D 启动时会自己检查。", "ver.auto_change": "在“插件设置”里更改",
+      // the manager is no longer there (browser mode)
+      "gone.title": "Nimby3D 已经关闭", "gone.body": "这个窗口已经和它断开，可以关掉了。想再用 Nimby3D，请重新启动它（Nimby3D.exe）。",
+      "gone.token.title": "这个窗口已经过期", "gone.token.body": "这个窗口打开之后，又启动了另一个 Nimby3D。请关掉这个窗口，改用新的那个。",
     },
     en: {
       "app.tagline": "3D view for NIMBY Rails · install & manage",
@@ -175,7 +204,7 @@
       "skin.classic": "Classic", "skin.afternoon": "Lazy Afternoon", "skin.sleepy": "Sleepy", "skin.nightshift": "Night Shift",
       "skin.classic_sub": "The original look, no character", "skin.afternoon_sub": "Soft cream and sky", "skin.sleepy_sub": "Pastel lavender and mint", "skin.nightshift_sub": "Navy night, neon glow",
       "skin.replaced": "Your picture is in place", "skin.restored": "Back to the default picture",
-      "about.mascot_credit": "Nimby3D-chan (Nimby3D酱) artwork: generated with OpenAI image generation for Nimby3D (AI-generated). Appearance lets you put in your own.",
+      "about.mascot_credit": "You can replace the Nimby3D-chan illustration under Appearance.",
       "err.bad_skin": "No such look: {skin}", "err.bad_picture": "{name} is not a PNG, WebP or JPG picture.", "err.picture_too_big": "{name} is larger than {mb} MB.",
       "err.picture_size": "{name} is {w}×{h} pixels: each side must be {lo} to {hi}.",
       "err.pack_exists": "There is already a pack named {name}.", "err.not_a_pack": "{name} is not a shader pack (there is no shaders folder with programs in it).",
@@ -259,6 +288,7 @@
       "data.from": "From save", "data.source": "Using", "data.none": "Not exported yet", "data.exported": "exported {when}", "data.auto": "Automatic: newest save",
       "data.auto_name": "Automatic: newest · {name}", "data.pinned": "Pinned: {name}", "data.stale": "Newer save", "data.stations": "Stations",
       "data.nodes": "Track nodes", "data.platforms": "Platforms", "data.signals": "Signals", "data.no_saves": "No saves",
+      "avatar.mascot": "Nimby3D-chan v2", "avatar.included": "Included on install. You can also choose your own VRM.",
       "avatar.none_title": "No player figure", "avatar.none": "The third-person view shows no one. Choose a VRM model to see yourself.",
       "avatar.cleared": "Removed; installing won't put it back.", "avatar.meta": "{size} · loaded the next time the game starts", "avatar.hand": "not put there by Nimby3D",
       "avatar.note": "VRM models belong to their authors. Nimby3D only copies yours into your own game folder and never shares it.",
@@ -289,7 +319,7 @@
       "err.avatar_not_ours": "This nimby3d_avatar.vrm wasn't put there by Nimby3D; delete it yourself.", "err.busy": "Another operation is running. Please wait.",
       "err.bad_folder": "That folder doesn't contain NimbyRails.exe.", "err.bad_save": "{name} is not a NIMBY Rails save (.nimbyrails5).",
       "err.no_dialog": "Couldn't open the file dialog.", "err.watch_elsewhere": "Another program is already syncing saves (process {pid}).",
-      "err.unexpected": "Unexpected error: {message}", "err.offline": "Lost the connection to the Nimby3D backend.", "err.token": "This session has expired. Open Nimby3D again.",
+      "err.unexpected": "Unexpected error: {message}", "err.offline": "Lost the connection to the Nimby3D backend.", "err.token": "This session has expired. Open Nimby3D again.", "err.no_such_call": "The Nimby3D backend does not know this request: {name}",
       "rm.title": "Uninstall and delete Nimby3D?", "rm.lead": "The files listed below will be deleted from the game folder. The game's own files are not touched.",
       "rm.delete": "Will be deleted", "rm.edit": "Will be edited", "rm.keep": "Kept", "rm.total": "{n} items · {size}",
       "rm.purge": "Also delete the add-on's settings and what it learned (nimby3d.ini, nimby3d_units.txt, frame dumps …)", "rm.saves": "Your saves are never touched",
@@ -301,7 +331,35 @@
       "path.title": "Game folder", "path.lead": "Enter the NIMBY Rails install folder (the one with NimbyRails.exe).", "path.ok": "Use this folder",
       "foot.safe": "Reads saves only · deletes only what it installed", "foot.browser": "browser mode",
       "rel.now": "just now", "rel.min": "{n} min ago", "rel.hour": "{n} h ago", "rel.day": "{n} d ago",
-      "fatal.title": "Can't reach the Nimby3D backend", "fatal.body": "Close this page and run Nimby3D.cmd again.",
+      "fatal.title": "Can't reach the Nimby3D backend", "fatal.body": "Close this page and run Nimby3D.exe again.",
+      // the check-up: what the add-on did in the last game session (health)
+      "card.health": "Check-up", "health.refresh": "Read again", "health.copy": "Copy report", "health.copied": "Copied", "health.copy_failed": "Could not copy",
+      "health.copy_manual": "Copying was refused. The full report is shown below, selected: press Ctrl+C to copy it.",
+      "health.show_text": "Show the full report", "health.hide_text": "Hide the full report", "health.loading": "Reading the add-on's log…",
+      "health.no_game.title": "No game found yet", "health.no_game.body": "Once NIMBY Rails is found, this card tells you what the add-on read and drew the last time you played.",
+      "health.no_log.title": "Nothing to report yet", "health.no_log.body": "The add-on has not written a log in the game folder. Play once with Nimby3D installed, then come back here.",
+      "health.old_addon.title": "This log is from an older add-on", "health.old_addon.body": "The log in the game folder was written by an add-on too old to report these things. Update the add-on, play once, and come back.",
+      "health.failed.title": "The check-up could not be read", "health.unknown.title": "This check-up cannot be shown", "health.unknown.body": "The backend gave a state this page does not know ({state}).",
+      "health.badge.good": "All good", "health.badge.warn": "Worth a look", "health.badge.bad": "Problems found",
+      "health.when": "Log from {when}", "health.running": "game running", "health.addon": "add-on {v}",
+      "when.today": "today {time}", "when.yesterday": "yesterday {time}",
+      "health.n.mods": "Mods read", "health.n.units": "Units", "health.n.models": "3D models", "health.n.cars": "Cars drawn",
+      "health.own": "{n} with their own model", "health.generic": "{n} generic",
+      "health.issues": "Issues", "health.issues_more": "Show all {n}", "health.issues_less": "Show fewer", "health.no_mod": "Not tied to a mod", "health.summary_none": "This report has no summary.",
+      "health.unlisted": "And {n} more that the log does not list one by one.",
+      // a newer Nimby3D on GitHub (update_check). Not hero.update.* and pill.update: those are a newer add-on, ready to be installed into the game.
+      "newver.title": "Nimby3D {latest} is out — you have {current}", "newver.sub": "The download and what changed are on its release page on GitHub.",
+      "newver.open": "Open the release page", "newver.notes": "What's new", "newver.later": "Later",
+      "ver.title": "Version", "ver.current": "This version", "ver.latest": "Latest known", "ver.checked": "Last checked", "ver.never": "never",
+      "ver.check": "Check now", "ver.checking": "Asking GitHub…", "ver.badge.newer": "New version", "ver.badge.latest": "Up to date",
+      "ver.out.never": "No check has been made yet.", "ver.out.latest": "You have the newest version.", "ver.out.newer": "Nimby3D {latest} is out.",
+      "ver.out.off": "Checking for new versions is turned off: Nimby3D asks GitHub nothing. Turn it on to check.",
+      "ver.out.offline": "GitHub could not be reached. Check your connection and try again.", "ver.out.rate_limited": "GitHub takes no more requests from this network for now. Try again in an hour or so.",
+      "ver.out.bad_reply": "GitHub answered, but not with something Nimby3D can read. Try again later.", "ver.out.error": "The check did not work ({error}).",
+      "ver.auto_on": "Nimby3D checks by itself when it starts.", "ver.auto_change": "Change this in Add-on settings",
+      // the manager is no longer there (browser mode)
+      "gone.title": "Nimby3D has been closed", "gone.body": "This window is no longer connected to it and can be closed. To use Nimby3D again, start it again (Nimby3D.exe).",
+      "gone.token.title": "This window is out of date", "gone.token.body": "Another Nimby3D has started since this window was opened. Close this window and use the new one.",
     },
   };
   // the results tools/install.py reports per file, in Chinese
@@ -320,6 +378,8 @@
   let lang = "en", themePref = "system", S = null, curOp = null, seq = 0, mode = "window";
   let progress = { fraction: null, step: null };
   let logTab = "activity", logOpen = true, filesOpen = false, SHOT = false, shotHash = "", view = "home";
+  let prefs = {}; // the manager's own prefs as hello() gave them, kept in step with what set_pref accepted
+  let appVersion = ""; // this manager's version (hello)
   const STEAM_APPID = "1134710";
   // The Nimby3D repository (its Releases page has the downloads)
   const NIMBY3D_REPO = "https://github.com/adaihappyjan/NIMBY-3D";
@@ -364,7 +424,8 @@
      message is the backend's error, and .code), t(zh, en), lang, onLang(cb) -> unsubscribe, toast(message, kind
      'ok'|'warn'|'error'|'info'), confirm({title, body, ok, danger}) -> Promise<boolean>, openExternal(url),
      pickFile({title, filters: [[label, "*.json;*.gov"]], save, name}) -> Promise<path|null>,
-     pickFolder({title}) -> Promise<path|null>, status() -> the Home page's status object, go(viewId). */
+     pickFolder({title}) -> Promise<path|null>, status() -> the Home page's status object, go(viewId),
+     prefs() -> the manager's own prefs (a copy), setPref(key, value) -> Promise<the backend's reply>. */
   const BUILTIN_VIEWS = ["home", "packs", "settings", "guide", "about"];
   const pages = new Map(); // id -> {def, btn, root, mounted, ctx}
   const langListeners = new Set();
@@ -519,6 +580,8 @@
       pickFolder: (o = {}) => pageCall("pick_dir", { title: o.title || "" }).then((r) => (r && r.path) || null),
       status: () => S,
       go: (v) => setView(String(v)),
+      prefs: () => Object.assign({}, prefs),
+      setPref: (key, value) => setPref(key, value),
       page: pageId,
       util: { esc, icon, bytes, when, rel, num },
     };
@@ -678,19 +741,33 @@
       if (this.token) { this.kind = "http"; return; }
       throw new Error("no backend");
     },
+    post(name, args) {
+      return fetch("/api/" + name, {
+        method: "POST", cache: "no-store",
+        headers: { "Content-Type": "application/json", "X-Nimby3D-Token": this.token || "" },
+        body: JSON.stringify({ args }),
+      });
+    },
     async call(name, ...args) {
       try {
-        if (this.kind === "pywebview") return (await window.pywebview.api[name](...args)) || { ok: false, error: "unexpected", params: { message: "empty" } };
-        const r = await fetch("/api/" + name, {
-          method: "POST", cache: "no-store",
-          headers: { "Content-Type": "application/json", "X-Nimby3D-Token": this.token || "" },
-          body: JSON.stringify({ args }),
-        });
-        if (r.status === 401) return { ok: false, error: "token" };
-        return await r.json();
+        if (this.kind === "pywebview") {
+          // (a call this manager does not have is said the way its server says it, not as a lost connection)
+          if (typeof window.pywebview.api[name] !== "function") return { ok: false, error: "no_such_call", message: "no such call: " + name, params: { name } };
+          return (await window.pywebview.api[name](...args)) || { ok: false, error: "unexpected", params: { message: "empty" } };
+        }
+        const r = await this.post(name, args);
+        if (r.status === 401) { showGone("token"); return { ok: false, error: "token" }; }
+        const res = await r.json();
+        if (res && res.error === "no_such_call" && !res.params) res.params = { name }; // (the server does not say which)
+        return res;
       } catch (e) {
+        if (this.kind === "http") suspectGone();
         return { ok: false, error: "offline", message: String(e) };
       }
+    },
+    // browser mode: whether the manager's server still answers: "ok", "token" (it is another manager's now) or "gone"
+    async ping() {
+      try { return (await this.post("hello", [])).status === 401 ? "token" : "ok"; } catch (e) { return "gone"; }
     },
   };
 
@@ -743,6 +820,82 @@
     return res.error || "?";
   }
 
+  // ------------------------------------------------------------------ reading what the backend reports
+  // A sentence the backend sends as a pair {en, zh}: in the page's language when the pair has it, else in the other.
+  const pairText = (x) => {
+    if (x === null || x === undefined) return "";
+    if (typeof x !== "object") return String(x);
+    const text = (lang === "zh" ? x.zh : x.en) || x.en || x.zh;
+    return text === null || text === undefined ? "" : String(text);
+  };
+  // A count from the check-up's numbers, which arrive as text ("340"): null for one that is missing or is no number,
+  // so that it is drawn as a dash and never as "NaN" or "undefined".
+  const healthNum = (v) => {
+    if (typeof v === "number") return Number.isFinite(v) ? v : null;
+    return typeof v === "string" && /^\s*-?\d+(\.\d+)?\s*$/.test(v) ? Number(v) : null;
+  };
+  const healthGroup = (h, name) => { const g = h && h.numbers && h.numbers[name]; return g && typeof g === "object" ? g : {}; };
+  // What was read from the mods and is in use: "stock_in_use" when the report has it (the mods are read again when
+  // they change, and the last `stock` line can be of a read that is under way or failed), else the last `stock` line.
+  const healthStock = (h) => (h && h.stock_in_use && typeof h.stock_in_use === "object" ? h.stock_in_use : healthGroup(h, "stock"));
+  const LEVELS = ["good", "info", "warn", "bad"];
+  // The check-up's overall mark: "bad" or "warn" when a sentence of its summary is, "warn" when it lists issues,
+  // else "good"; "" for a report that says nothing to judge it by.
+  function healthMark(h) {
+    const said = (Array.isArray(h && h.summary) ? h.summary : []).filter((s) => s && typeof s === "object");
+    const issues = (Array.isArray(h && h.issues) ? h.issues.length : 0) + (healthNum(h && h.issues_more) > 0 ? 1 : 0);
+    if (said.some((s) => s.level === "bad")) return "bad";
+    if (said.some((s) => s.level === "warn") || issues) return "warn";
+    return said.length ? "good" : "";
+  }
+  // The check-up's issues by mod, in the order the mods first appear; those that name no mod come last, under "".
+  function groupIssues(issues) {
+    const groups = new Map();
+    (Array.isArray(issues) ? issues : []).forEach((it) => {
+      if (!it || typeof it !== "object") return;
+      const mod = typeof it.mod === "string" ? it.mod.trim() : "";
+      if (!groups.has(mod)) groups.set(mod, []);
+      groups.get(mod).push(it);
+    });
+    const out = [];
+    // (a Workshop item is named by its number in the log: the backend adds the name the item gives itself, mod_name)
+    const named = (items) => { const it = items.find((x) => typeof x.mod_name === "string" && x.mod_name.trim()); return it ? it.mod_name.trim() : ""; };
+    groups.forEach((items, mod) => { if (mod) out.push({ mod, name: named(items), items }); });
+    if (groups.has("")) out.push({ mod: "", name: "", items: groups.get("") });
+    return out;
+  }
+  // What an issue says: its sentence; without one, whatever else it carries (its code and kind, else its file).
+  const issueText = (it) => pairText(it) || [it.code, it.kind].filter((x) => typeof x === "string" && x).join(" · ") || (typeof it.file === "string" ? it.file : "");
+  // What an issue is about, beside its mod: the unit and the file, those it names.
+  const issueAbout = (it) => [it.unit, it.file].filter((x) => typeof x === "string" && x).join(" · ");
+  // When something is from, in words: "just now" and "3 min ago" within the hour, then "today 21:40",
+  // "yesterday 21:40", and the date with the time for anything older. "" when there is no time. (now: seconds)
+  function whenWords(epoch, now) {
+    if (typeof epoch !== "number" || !Number.isFinite(epoch) || epoch <= 0) return "";
+    const d = new Date(epoch * 1000), n = new Date((now === undefined ? Date.now() / 1000 : now) * 1000);
+    const ago = (n - d) / 1000;
+    if (ago >= 0 && ago < 60) return t("rel.now");
+    if (ago >= 0 && ago < 3600) return t("rel.min", { n: Math.floor(ago / 60) });
+    const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const days = Math.round((midnight(n) - midnight(d)) / 86400000);
+    const time = [d.getHours(), d.getMinutes()].map((x) => String(x).padStart(2, "0")).join(":");
+    if (days === 0) return t("when.today", { time });
+    if (days === 1) return t("when.yesterday", { time });
+    return when(epoch);
+  }
+  // What the About page says about the last look for a newer version: {tone, key, params} for t(), or {tone, text}
+  // for a reply that is itself a failure. (auto: whether the manager looks by itself, the pref check_updates)
+  function updateOutcome(u, auto) {
+    if (u && u.ok === false) return u.error || u.message ? { tone: "danger", text: errText(u) } : { tone: "danger", key: "ver.out.error", params: { error: "?" } };
+    if (u && u.error) {
+      const known = ["offline", "rate_limited", "bad_reply"].includes(u.error);
+      return { tone: "warn", key: known ? "ver.out." + u.error : "ver.out.error", params: { error: String(u.error) } };
+    }
+    if (u && u.newer && u.latest) return { tone: "info", key: "ver.out.newer", params: { latest: String(u.latest) } };
+    if (u && u.latest) return { tone: "ok", key: "ver.out.latest" };
+    return { tone: "info", key: auto ? "ver.out.never" : "ver.out.off" };
+  }
+
   // ------------------------------------------------------------------ theme and language
   const media = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
   function applyTheme() {
@@ -772,6 +925,9 @@
     pages.forEach(renderPageTab);
     applyTheme();
     if (S) render();
+    renderHealth();
+    renderUpdate();
+    renderGone();
     renderLog();
     langListeners.forEach((cb) => { try { cb(lang); } catch (e) { console.error(e); } });
     fitNav();
@@ -1253,13 +1409,13 @@
     const tile = $("#avatar-tile");
     tile.classList.toggle("none", !a.present);
     if (a.present) {
-      $("#avatar-name").textContent = a.name || "nimby3d_avatar.vrm";
+      $("#avatar-name").textContent = a.mascot ? t("avatar.mascot") : a.name || "nimby3d_avatar.vrm";
       $("#avatar-name").title = a.source || "";
       $("#avatar-meta").textContent = t("avatar.meta", { size: bytes(a.size) }) + (a.ours || badRecord(s) ? "" : " · " + t("avatar.hand"));
     } else {
-      $("#avatar-name").textContent = t("avatar.none_title");
+      $("#avatar-name").textContent = a.mascot ? t("avatar.mascot") : t("avatar.none_title");
       $("#avatar-name").title = "";
-      $("#avatar-meta").textContent = a.cleared ? t("avatar.cleared") : t("avatar.none");
+      $("#avatar-meta").textContent = a.cleared ? t("avatar.cleared") : a.mascot ? t("avatar.included") : t("avatar.none");
     }
     const found = s.game && s.game.found;
     $("#btn-choose-avatar").disabled = !!busy || !found;
@@ -1328,6 +1484,7 @@
           clearOp();
         }
         render();
+        healthFollow(S);
       } else if (res.error === "offline" || res.error === "token") {
         offline(res);
       }
@@ -1343,7 +1500,7 @@
 
   let offlineShown = false;
   function offline(res) {
-    if (offlineShown) return;
+    if (offlineShown || gone) return;
     offlineShown = true;
     toast("danger", t("err.offline"), res && res.error === "token" ? t("err.token") : t("fatal.body"), 0);
   }
@@ -1414,6 +1571,7 @@
     for (;;) {
       const mark = opMark;
       const res = await Bridge.call("events", seq, 15);
+      if (gone) return;
       if (!res.ok) {
         if (res.error === "token") { offline(res); return; }
         await new Promise((r) => setTimeout(r, 2000));
@@ -1452,6 +1610,355 @@
     return res;
   }
   const opOf = { install: "install", refresh: "refresh", enable: "enable", disable: "disable", remove: "remove", choose_avatar: "avatar", clear_avatar: "clear_avatar", watch_start: "sync" };
+
+  // ------------------------------------------------------------------ the check-up
+  /* The Home page's check-up card: what the add-on's log in the game folder says about the last game session
+     (health): a few sentences, the counts that matter, the problems it met. It is read when the page opens and each
+     time the status shows that the game has started or closed, or that the game folder is another one; coming back
+     to the page while the game runs reads it again too, and so does the card's own button. A reply that arrives
+     after a newer question was asked is dropped. */
+  let health = null, healthBusy = false, healthAsk = 0, healthGame = null, healthAsked = 0;
+  let issuesOpen = false, reportOpen = false, copyState = "", copyTimer = null, copyManual = false, healthHtml = null;
+  const ISSUES_SHOWN = 5; // how many issues are listed before "Show all"
+  const HEALTH_STATES = ["no_game", "no_log", "old_addon", "ok"];
+  const LEVEL_ICON = { good: "i-check-circle", info: "i-info", warn: "i-alert", bad: "i-x-circle" };
+  const MARK_TONE = { good: "ok", warn: "warn", bad: "danger" };
+
+  async function loadHealth() {
+    const ask = ++healthAsk;
+    healthBusy = true;
+    healthAsked = Date.now();
+    renderHealth();
+    const res = await Bridge.call("health");
+    if (ask !== healthAsk) return;
+    healthBusy = false;
+    health = res && typeof res === "object" ? res : { ok: false, error: "unexpected", params: { message: "empty" } };
+    renderHealth();
+  }
+  // (with each status) the game has started or closed, or its folder is another one: the log is another one too
+  function healthFollow(s) {
+    const g = (s && s.game) || {};
+    const now = (g.dir || "") + "|" + (g.running ? 1 : 0);
+    if (now === healthGame) return;
+    healthGame = now;
+    loadHealth();
+  }
+  // (the player comes back to the page) while the game runs its log keeps growing: read it again, at most every 20 s
+  function healthReturn() {
+    if (S && S.game && S.game.running && !healthBusy && Date.now() - healthAsked > 20000) loadHealth();
+  }
+  const healthText = () => (health && health.ok !== false && typeof health.text === "string" ? health.text : "");
+
+  function renderHealthWhen() {
+    const h = health && health.ok !== false ? health : null;
+    const parts = [];
+    if (h && (h.state === "ok" || h.state === "old_addon")) {
+      const w = whenWords(h.when);
+      if (w) parts.push(t("health.when", { when: w }));
+      if (h.running) parts.push(t("health.running"));
+      if (typeof h.version === "string" && h.version) parts.push(t("health.addon", { v: h.version }));
+    }
+    const el = $("#health-when");
+    el.textContent = parts.join(" · ");
+    el.title = h && whenWords(h.when) ? when(h.when) : "";
+  }
+  function healthNumbersHtml(h) {
+    const stock = healthStock(h), draw = healthGroup(h, "draw");
+    const n = { mods: healthNum(stock.mods), units: healthNum(stock.units), models: healthNum(stock.models), cars: healthNum(draw.cars), own: healthNum(draw.own), generic: healthNum(draw.generic) };
+    if (Object.values(n).every((v) => v === null)) return "";
+    const show = (v) => (v === null ? "—" : num(v));
+    const cell = (v, key) => `<div class="stat"><div class="num">${esc(show(v))}</div><div class="lbl">${esc(t(key))}</div></div>`;
+    // (how the cars drawn divide between the mods' own models and the generic one)
+    const legend = [];
+    if (n.own !== null) legend.push(`<span class="own"><i></i>${esc(t("health.own", { n: num(n.own) }))}</span>`);
+    if (n.generic !== null) legend.push(`<span class="generic"><i></i>${esc(t("health.generic", { n: num(n.generic) }))}</span>`);
+    const both = n.own !== null && n.generic !== null && n.own >= 0 && n.generic >= 0 && n.own + n.generic > 0;
+    const bar = both ? `<div class="split" aria-hidden="true"><i style="width:${(100 * n.own / (n.own + n.generic)).toFixed(1)}%"></i></div>` : "";
+    return `<div class="health-nums">${cell(n.mods, "health.n.mods")}${cell(n.units, "health.n.units")}${cell(n.models, "health.n.models")}`
+      + `<div class="stat cars"><div class="cars-top"><div class="num">${esc(show(n.cars))}</div><div class="lbl">${esc(t("health.n.cars"))}</div></div>${bar}`
+      + `${legend.length ? `<div class="legend">${legend.join("")}</div>` : ""}</div></div>`;
+  }
+  function healthIssuesHtml(h) {
+    const groups = groupIssues(h.issues);
+    const total = groups.reduce((a, g) => a + g.items.length, 0);
+    const unlisted = Math.max(0, healthNum(h.issues_more) || 0); // (the add-on lists so many and counts the rest)
+    if (!total && !unlisted) return "";
+    let left = issuesOpen ? total : ISSUES_SHOWN;
+    const rows = [];
+    for (const g of groups) {
+      if (left <= 0) break;
+      const items = g.items.slice(0, left);
+      left -= items.length;
+      const row = (it) => {
+        const text = issueText(it);
+        const about = issueAbout(it) === text ? "" : issueAbout(it); // (an issue that says nothing but its file: once)
+        return `<li title="${esc(typeof it.code === "string" ? it.code : "")}">${icon("i-alert", "i st warn")}<span class="hi-text">${esc(text)}</span>`
+          + `${about ? `<span class="hi-file mono" title="${esc(about)}">${esc(about)}</span>` : ""}</li>`;
+      };
+      rows.push(`<li class="hi-group"><div class="hi-mod">${icon(g.mod ? "i-cube" : "i-file")}<span>${esc(g.mod ? (g.name ? `${g.name} · ${g.mod}` : g.mod) : t("health.no_mod"))}</span><em>${esc(num(g.items.length))}</em></div><ul>${items.map(row).join("")}</ul></li>`);
+    }
+    const more = total > ISSUES_SHOWN
+      ? `<button type="button" class="files-toggle" data-health="issues" aria-expanded="${issuesOpen}">${esc(issuesOpen ? t("health.issues_less") : t("health.issues_more", { n: num(total) }))}${icon("i-chevron")}</button>` : "";
+    return `<div class="health-issues"><div class="hi-head"><b>${esc(t("health.issues"))}</b><span class="badge" data-tone="warn"><span class="label">${esc(num(total + unlisted))}</span></span>${more}</div>`
+      + (rows.length ? `<ul class="hi-list${issuesOpen ? " all" : ""}">${rows.join("")}</ul>` : "")
+      + (unlisted ? `<p class="hi-unlisted">${esc(t("health.unlisted", { n: num(unlisted) }))}</p>` : "") + `</div>`;
+  }
+  // What the card says when there is no report to show: what it is called, and why - in the backend's own sentences
+  // when it sent some (it knows more: no log because the add-on is not installed, is turned off, ...), else in `body`.
+  const healthStateHtml = (ic, title, body, lines) => `<div class="health-state">${icon(ic)}<div><b>${esc(title)}</b>`
+    + `${lines && lines.length ? `<ul class="health-sum">${lines.join("")}</ul>` : `<span>${esc(body)}</span>`}</div></div>`;
+  // the summary's sentences, each with the mark of its level (one of a level the page does not know: as information)
+  const healthLines = (h) => (Array.isArray(h.summary) ? h.summary : []).filter((x) => x && typeof x === "object" && pairText(x)).map((x) => {
+    const level = LEVELS.includes(x.level) ? x.level : "info";
+    return `<li data-level="${level}">${icon(LEVEL_ICON[level])}<span>${esc(pairText(x))}</span></li>`;
+  });
+
+  function renderHealth() {
+    const card = $("#card-health");
+    const h = health;
+    let html, mark = "", state;
+    if (!h) {
+      state = "loading";
+      html = `<div class="health-wait"><span class="spin sm"></span><span>${esc(t("health.loading"))}</span></div>`;
+    } else if (h.ok === false) {
+      state = "failed";
+      html = healthStateHtml("i-x-circle", t("health.failed.title"), errText(h));
+    } else if (h.state === "ok") {
+      state = "ok";
+      mark = healthMark(h);
+      const lines = healthLines(h);
+      html = (lines.length ? `<ul class="health-sum">${lines.join("")}</ul>` : `<p class="health-none">${esc(t("health.summary_none"))}</p>`)
+        + healthNumbersHtml(h) + healthIssuesHtml(h);
+    } else if (HEALTH_STATES.includes(h.state)) {
+      state = h.state;
+      html = healthStateHtml(state === "old_addon" ? "i-update" : state === "no_game" ? "i-gamepad" : "i-clock", t(`health.${state}.title`), t(`health.${state}.body`), healthLines(h));
+    } else {
+      state = "unknown";
+      html = healthStateHtml("i-help", t("health.unknown.title"), t("health.unknown.body", { state: String(h.state) }));
+    }
+    const text = healthText();
+    if (!text) { reportOpen = false; copyManual = false; }
+    if (text) {
+      html += `<div class="health-report">`
+        + (copyManual ? `<div class="note" data-tone="warn">${icon("i-alert")}<span>${esc(t("health.copy_manual"))}</span></div>` : "")
+        + `<button type="button" class="files-toggle" data-health="report" aria-expanded="${reportOpen}" aria-controls="health-text">${esc(reportOpen ? t("health.hide_text") : t("health.show_text"))}${icon("i-chevron")}</button>`
+        + (reportOpen ? `<pre class="health-text" id="health-text" tabindex="0">${esc(text)}</pre>` : "") + `</div>`;
+    }
+    card.dataset.state = state;
+    if (html !== healthHtml) { $("#health-body").innerHTML = html; healthHtml = html; }
+    setBadge($("#health-badge"), MARK_TONE[mark] || "", mark ? t("health.badge." + mark) : "");
+    renderHealthWhen();
+    const rb = $("#btn-health-refresh");
+    rb.disabled = healthBusy;
+    rb.classList.toggle("busy", healthBusy);
+    const cb = $("#btn-health-copy");
+    cb.disabled = !text;
+    cb.dataset.state = copyState;
+    cb.querySelector(".label").textContent = t(copyState === "ok" ? "health.copied" : copyState === "fail" ? "health.copy_failed" : "health.copy");
+  }
+
+  // Text onto the clipboard -> whether it got there. The Clipboard API first; where that is refused (no permission,
+  // or a page that may not use it), the older way: a selection in a field nobody sees, and the copy command.
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(text); return true; }
+    } catch (e) { /* refused: the older way */ }
+    const field = document.createElement("textarea");
+    field.value = text;
+    field.setAttribute("readonly", "");
+    field.setAttribute("aria-hidden", "true");
+    field.className = "copy-field";
+    document.body.appendChild(field);
+    const before = document.activeElement;
+    let done = false;
+    try { field.focus({ preventScroll: true }); field.select(); done = !!document.execCommand("copy"); } catch (e) { done = false; }
+    field.remove();
+    if (before && typeof before.focus === "function") before.focus({ preventScroll: true });
+    return done;
+  }
+  async function copyHealth() {
+    const text = healthText();
+    if (!text) return;
+    const done = await copyText(text);
+    copyState = done ? "ok" : "fail";
+    copyManual = !done;
+    if (!done) reportOpen = true; // the report itself, selected: Ctrl+C still copies it
+    renderHealth();
+    if (!done) {
+      const pre = $("#health-text");
+      if (pre) {
+        pre.focus({ preventScroll: true });
+        const range = document.createRange();
+        range.selectNodeContents(pre);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        pre.scrollIntoView({ block: "nearest" });
+      }
+    }
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => { copyState = ""; renderHealth(); }, 2600);
+  }
+  function wireHealth() {
+    $("#btn-health-refresh").addEventListener("click", loadHealth);
+    $("#btn-health-copy").addEventListener("click", copyHealth);
+    $("#health-body").addEventListener("click", (ev) => {
+      const b = ev.target.closest("[data-health]");
+      if (!b) return;
+      if (b.dataset.health === "issues") issuesOpen = !issuesOpen;
+      else if (b.dataset.health === "report") { reportOpen = !reportOpen; if (!reportOpen) copyManual = false; }
+      renderHealth();
+      const again = $(`#health-body [data-health="${b.dataset.health}"]`); // (the list was drawn anew: the button too)
+      if (again) again.focus({ preventScroll: true });
+    });
+  }
+
+  // ------------------------------------------------------------------ a newer Nimby3D
+  /* update_check: whether a newer Nimby3D has been released on GitHub. The backend asks GitHub only when the page
+     calls it (never by itself, and not at all with the pref check_updates off), and reuses an answer for 12 hours;
+     the page calls it once when it opens and never waits for it. A newer version is announced on the Home page until Later is pressed for that version; the About page says
+     what is known and can ask again. The release's notes are text from the network: they go into the page as text,
+     never as markup and never as links. (Not the hero's "update": that is a newer add-on, ready to be installed.) */
+  let update = null, updateBusy = false, updateAsk = 0, laterFor = "", notesHome = false, notesAbout = false;
+  const LATER_KEY = "n3d-update-later";
+  // The version Later was pressed for. The backend keeps it when it has a pref for that (update_later); else the
+  // browser does, which in the manager's own window lasts until the window closes.
+  function laterStored() {
+    if (prefs.update_later) return String(prefs.update_later);
+    try { return localStorage.getItem(LATER_KEY) || ""; } catch (e) { return ""; }
+  }
+  function later() {
+    if (!update || !update.latest) return;
+    laterFor = String(update.latest);
+    try { localStorage.setItem(LATER_KEY, laterFor); } catch (e) { /* private mode */ }
+    if ("update_later" in prefs) setPref("update_later", laterFor);
+    renderUpdate();
+  }
+  // One of the manager's own prefs, changed -> the backend's reply. The page's copy follows what was accepted.
+  async function setPref(key, value) {
+    const res = await Bridge.call("set_pref", key, value);
+    if (res && res.ok) {
+      prefs[key] = value;
+      if (key === "check_updates") checkUpdate(false); // (turned off, the backend says nothing of versions any more)
+    }
+    return res;
+  }
+  async function checkUpdate(force) {
+    const ask = ++updateAsk;
+    updateBusy = !!force;
+    renderUpdate();
+    const res = await Bridge.call("update_check", !!force);
+    if (ask !== updateAsk) return;
+    updateBusy = false;
+    update = res && typeof res === "object" ? res : { ok: false, error: "unexpected", params: { message: "empty" } };
+    renderUpdate();
+  }
+  // whether the manager looks for a newer version by itself: the pref, or what the last reply said of it
+  const autoCheck = () => (prefs.check_updates !== undefined ? prefs.check_updates !== false : !(update && update.enabled === false));
+  // The release's own page; anything that is not a page of the Nimby3D repository becomes its list of releases.
+  const releaseUrl = (u) => (u && typeof u.url === "string" && u.url.startsWith(NIMBY3D_REPO + "/") ? u.url : NIMBY3D_REPO + "/releases");
+  const notesOf = (u) => (u && typeof u.notes === "string" ? u.notes.trim() : "");
+  function renderNotes(pre, toggle, text, open) {
+    toggle.hidden = !text;
+    toggle.setAttribute("aria-expanded", String(!!text && open));
+    pre.hidden = !text || !open;
+    pre.textContent = text;
+  }
+
+  function renderUpdate() {
+    const u = update && update.ok !== false ? update : null;
+    const auto = autoCheck();
+    const current = String((u && u.current) || appVersion || "");
+    const newer = !!(u && u.newer && u.latest);
+    // Home: the notice
+    const show = newer && auto && String(u.latest) !== laterFor;
+    $("#upd-notice").hidden = !show;
+    if (show) $("#upd-title").textContent = t("newver.title", { latest: String(u.latest), current });
+    renderNotes($("#upd-notes"), $("#upd-notes-toggle"), show ? notesOf(u) : "", notesHome);
+    // About: what is known
+    $("#ver-current").textContent = current || "—";
+    $("#ver-latest").textContent = (u && u.latest && String(u.latest)) || "—";
+    const checked = whenWords(u && u.checked);
+    $("#ver-checked").textContent = checked || t("ver.never");
+    $("#ver-checked").title = checked ? when(u.checked) : "";
+    const known = !!(u && u.latest && !u.error);
+    setBadge($("#ver-badge"), newer ? "accent" : "ok", newer ? t("ver.badge.newer") : known ? t("ver.badge.latest") : "");
+    const out = updateBusy ? { tone: "info", key: "ver.checking" } : updateOutcome(update, auto);
+    const box = $("#ver-outcome");
+    box.dataset.tone = out.tone;
+    const text = out.text !== undefined ? out.text : t(out.key, out.params);
+    const html = (updateBusy ? '<span class="spin sm"></span>' : icon({ ok: "i-check-circle", warn: "i-alert", danger: "i-x-circle" }[out.tone] || "i-info")) + `<span>${esc(text)}</span>`;
+    if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
+    $("#ver-check").disabled = updateBusy || !auto; // (turned off, the backend asks GitHub nothing, pressed or not)
+    $("#ver-open").hidden = !newer;
+    renderNotes($("#ver-notes"), $("#ver-notes-toggle"), newer ? notesOf(u) : "", notesAbout);
+    $("#ver-auto").textContent = auto ? t("ver.auto_on") : "";
+  }
+  function wireUpdate() {
+    const open = () => act("open_url", releaseUrl(update));
+    $("#upd-open").addEventListener("click", open);
+    $("#ver-open").addEventListener("click", open);
+    $("#upd-later").addEventListener("click", later);
+    $("#upd-notes-toggle").addEventListener("click", () => { notesHome = !notesHome; renderUpdate(); });
+    $("#ver-notes-toggle").addEventListener("click", () => { notesAbout = !notesAbout; renderUpdate(); });
+    $("#ver-check").addEventListener("click", () => checkUpdate(true));
+    $("#ver-settings").addEventListener("click", () => { // to the switch itself, which is far down that page
+      setView("settings");
+      const card = $("#st-own");
+      if (card && !card.hidden) card.scrollIntoView({ block: "center" });
+    });
+  }
+
+  // ------------------------------------------------------------------ the manager is gone (browser mode)
+  /* In a browser the page can outlive the manager: its server stops with it, and by itself two minutes after the
+     last call. What is left shows controls that do nothing. So when a call cannot reach the server, the server is
+     asked directly a few times, to tell a hiccup from the end; after the end the page says so in place of everything
+     else and tries to close its window (a window opened with --app= closes, an ordinary tab stays). Should the same
+     server answer again within the next minutes, the page loads anew. A reply 401 is the end at once: the address
+     is another manager's now. None of this in the manager's own window, whose calls do not go over the network. */
+  let gone = "", goneProbe = null;
+  const GONE_TRIES = 3, GONE_WAIT = 900, GONE_WATCH = 5000, GONE_WATCH_FOR = 180000;
+  function suspectGone() {
+    if (gone || goneProbe || Bridge.kind !== "http") return;
+    goneProbe = (async () => {
+      for (let i = 0; i < GONE_TRIES; i++) {
+        await new Promise((r) => setTimeout(r, GONE_WAIT));
+        const r = await Bridge.ping();
+        if (r === "ok") return;
+        if (r === "token") { showGone("token"); return; }
+      }
+      showGone("closed");
+    })().finally(() => { goneProbe = null; });
+  }
+  function showGone(kind) {
+    if (gone || Bridge.kind !== "http") return;
+    gone = kind;
+    clearTimeout(statusTimer);
+    $$("dialog[open]").forEach((d) => { try { d.close(); } catch (e) { /* already closed */ } });
+    $("#toasts").innerHTML = "";
+    document.body.classList.remove("loading");
+    document.body.classList.add("gone");
+    $$("main > .fatal").forEach((el) => { el.hidden = true; }); // (the page had not started yet: one message, not two)
+    const box = document.createElement("div");
+    box.className = "gone-box";
+    box.id = "gone-box";
+    box.setAttribute("role", "alert");
+    $("main").prepend(box);
+    renderGone();
+    try { window.close(); } catch (e) { /* not a window a page may close */ }
+    if (kind !== "closed") return;
+    const since = Date.now();
+    const watch = setInterval(async () => {
+      if (Date.now() - since > GONE_WATCH_FOR) { clearInterval(watch); return; }
+      if ((await Bridge.ping()) === "ok") location.reload();
+    }, GONE_WATCH);
+  }
+  function renderGone() {
+    const box = $("#gone-box");
+    if (!box) return;
+    const k = gone === "token" ? "gone.token" : "gone";
+    box.innerHTML = `${icon("i-power")}<h2>${esc(t(k + ".title"))}</h2><p>${esc(t(k + ".body"))}</p>`;
+  }
 
   // ------------------------------------------------------------------ the remove dialog
   let planReq = 0;
@@ -1596,15 +2103,23 @@
     });
     $("#btn-log-refresh").addEventListener("click", loadLogFile);
     $("#btn-log-open").addEventListener("click", () => act("open_log", logTab === "addon" ? "nimby3d_probe.log" : "ReShade.log"));
-    document.addEventListener("visibilitychange", () => { if (!document.hidden) scheduleStatus(10); });
+    wireHealth();
+    wireUpdate();
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && !gone) { scheduleStatus(10); healthReturn(); } });
+    window.addEventListener("focus", () => { if (!gone) healthReturn(); });
     // While an operation runs the status is left alone (reading it opens the files being replaced), unless nothing at
     // all has been heard from it for a minute: then one look tells whether it is still running.
     setInterval(() => {
-      if (document.hidden) return;
+      if (document.hidden || gone) return;
       if (!curOp) refreshStatus();
       else if (Date.now() - lastHeard > 60000) { lastHeard = Date.now(); refreshStatus(); }
     }, 4000);
-    setInterval(() => { if (S && !document.hidden) { renderData(S, curOp); } }, 30000); // relative times
+    setInterval(() => { // relative times
+      if (document.hidden || gone) return;
+      if (S) renderData(S, curOp);
+      renderHealthWhen();
+      renderUpdate();
+    }, 30000);
   }
 
   function fatal() {
@@ -1622,9 +2137,12 @@
     earlyPages.forEach((p) => pageList.push(p)); // pages registered before this script ran
     try { await Bridge.init(); } catch (e) { fatal(); return; }
     const h = await Bridge.call("hello");
-    if (!h.ok) { fatal(); return; }
+    if (!h.ok) { if (!gone) fatal(); return; }
     markBridgeReady();
     mode = h.mode;
+    appVersion = String(h.version || "");
+    prefs = Object.assign({}, h.prefs);
+    laterFor = laterStored();
     $("#app-version").textContent = "v" + h.version;
     lang = h.prefs.lang || h.default_lang || lang; // a remembered choice, else the system's language
     themePref = h.prefs.theme || "system";
@@ -1643,6 +2161,7 @@
       seq = backlog.seq;
     }
     setLogTab(logTab, false);
+    checkUpdate(false); // (not waited for: the backend may be asking GitHub)
     await refreshStatus();
     if (!SHOT) pollEvents();
     else if (/[#&]open=remove/.test(shotHash)) openRemove();
@@ -1659,7 +2178,8 @@
     }
   }
 
-  window.__n3d = { get state() { return S; }, get lang() { return lang; }, t, render: () => S && render(), setView, get pages() { return [...pages.keys()]; } }; // for tests
+  window.__n3d = { get state() { return S; }, get lang() { return lang; }, t, render: () => S && render(), setView, get pages() { return [...pages.keys()]; },
+    get health() { return health; }, get update() { return update; }, get gone() { return gone; }, get bridge() { return Bridge.kind; } }; // for tests
   window.addEventListener("pagehide", () => {
     pages.forEach((p) => { if (p.mounted && typeof p.def.unmount === "function") { try { p.def.unmount(); } catch (e) { /* closing */ } } });
   });

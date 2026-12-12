@@ -5,7 +5,8 @@
   out = generate(checked(spec), glb=False)  # {"files": {name: bytes}, "entry": manifest model entry, "stats": [...]}
 
 Standard library only. spec.py: the spec's fields, checks and new specs; carbody.py / hood.py: the
-two body styles; export.py: the files; gov.py: GOV2 (and the add-on's reader, ported); modcheck.py:
+two body styles; glbimport.py: a model of your own, from GLB files (decimate.py: its lighter levels
+of detail); export.py: the files; gov.py: GOV2 (and the add-on's reader, ported); modcheck.py:
 a mod folder judged as the add-on judges it; preview.py: the compact mesh for the editor's viewer.
 """
 from __future__ import annotations

@@ -49,6 +49,66 @@ def q(x):
     return round(x, 6)
 
 
+def outline_normal(pts):
+    """A polygon's normal from its whole outline (Newell's sum: twice its area long, not of unit length). Unlike the
+    normal of its first corner it is right for an outline that turns inwards, whichever corner it starts at."""
+    x = y = z = 0.0
+    for a, b in zip(pts, pts[1:] + pts[:1]):
+        x += (a[1] - b[1]) * (a[2] + b[2])
+        y += (a[2] - b[2]) * (a[0] + b[0])
+        z += (a[0] - b[0]) * (a[1] + b[1])
+    return (x, y, z)
+
+
+def convex(pts):
+    """Whether a polygon's outline never turns inwards (corners on a straight line turn nowhere). Only such a polygon
+    can be cut into triangles as a fan from its first corner, or clipped by clip_polygon."""
+    nx, ny, nz = outline_normal(pts)
+    least = -1e-9 * (nx * nx + ny * ny + nz * nz)
+    ax, ay, az = pts[-2]
+    bx, by, bz = pts[-1]
+    for cx, cy, cz in pts:
+        ux, uy, uz = bx - ax, by - ay, bz - az
+        vx, vy, vz = cx - bx, cy - by, cz - bz
+        if (uy * vz - uz * vy) * nx + (uz * vx - ux * vz) * ny + (ux * vy - uy * vx) * nz < least:
+            return False
+        ax, ay, az, bx, by, bz = bx, by, bz, cx, cy, cz
+    return True
+
+
+def ears(pts, n):
+    """A polygon cut into triangles, for an outline that turns inwards: [(i, j, k)] of its corners, each turning about
+    the outline's normal n as the outline does. Corner after corner is cut off where no other corner lies in or on
+    the triangle cut, so every corner stays a corner of some triangle (no edge runs past one)."""
+    left = list(range(len(pts)))
+    none = 1e-8 * math.sqrt(dot(n, n))      # (what turn() gives for a triangle too small to draw)
+    out = []
+
+    def turn(a, b, c):
+        return dot(cross(sub(pts[b], pts[a]), sub(pts[c], pts[a])), n)
+    while len(left) > 3:
+        flat = None
+        for at in range(len(left)):
+            i, j, k = left[at - 1], left[at], left[(at + 1) % len(left)]
+            area = turn(i, j, k)
+            if area > none:
+                if not any(turn(i, j, o) >= -none and turn(j, k, o) >= -none and turn(k, i, o) >= -none
+                           for o in left if o not in (i, j, k) and pts[o] not in (pts[i], pts[j], pts[k])):
+                    out.append((i, j, k))
+                    break
+            elif area >= -none and flat is None:
+                flat = at
+        else:
+            if flat is None:
+                # (an outline that crosses itself has no corner to cut: what is left of it as a fan, so that this ends)
+                return out + [(left[0], left[i], left[i + 1]) for i in range(1, len(left) - 1)]
+            at = flat       # no corner can be cut: one on a straight line with its neighbours goes, it holds no area
+        del left[at]
+    if turn(*left) > none:
+        out.append(tuple(left))
+    return out
+
+
 class Model:
     """Parts in order (a parent always before its children); per part, primitives keyed by material
     index, each a list of vertices (x, y, z, nx, ny, nz, u, v) and triangle indices."""
@@ -66,6 +126,22 @@ class Model:
         return len(self.parts) - 1
 
     def face(self, p, mat, pts, outward):
+        """A flat polygon, seen from the side that `outward` points to."""
+        pts = list(pts)
+        if len(pts) > 3:
+            n = cross(sub(pts[1], pts[0]), sub(pts[2], pts[0]))
+            if dot(n, n) > 1e-20 and dot(n, outward) < 0:
+                # (it is seen from the other side, so it will be walked the other way round: from its last corner)
+                n = cross(sub(pts[-2], pts[-1]), sub(pts[-3], pts[-1]))
+            if dot(n, n) <= 1e-20 or not convex(pts):
+                whole = outline_normal(pts)
+                if dot(whole, whole) > 1e-20:
+                    return self._face_any(p, mat, pts, outward, whole)
+        self.convex_face(p, mat, pts, outward)
+
+    def convex_face(self, p, mat, pts, outward):
+        """face() for a polygon whose outline turns inwards nowhere and whose first corner is a corner: that corner
+        says which way it faces, and a fan from it fills it."""
         pts = list(pts)
         n = cross(sub(pts[1], pts[0]), sub(pts[2], pts[0]))
         if dot(n, outward) < 0:
@@ -85,6 +161,26 @@ class Model:
             if dot(tri_n, tri_n) > 1e-16:
                 prim["indices"].extend((at, at + i, at + i + 1))
 
+    def _face_any(self, p, mat, pts, outward, n):
+        """face() for any other polygon (its outline turns inwards somewhere, or starts on a straight line): which way
+        it faces comes from its whole outline's normal n, and it is cut into triangles corner by corner (ears)."""
+        if dot(n, outward) < 0:
+            pts.reverse()
+            n = tuple(-x for x in n)
+        tris = ears(pts, n)
+        n = normal(n)
+        prim = self.parts[p]["primitives"].setdefault(mat, {"vertices": [], "indices": []})
+        at = len(prim["vertices"])
+        u = normal(sub(next(qq for qq in pts[1:] if dot(sub(qq, pts[0]), sub(qq, pts[0])) > 1e-16), pts[0]))
+        v = cross(n, u)
+        for qq in pts:
+            rel = sub(qq, pts[0])
+            prim["vertices"].append((*qq, *n, dot(rel, u), dot(rel, v)))
+        for i, j, k in tris:
+            tri_n = cross(sub(pts[j], pts[i]), sub(pts[k], pts[i]))
+            if dot(tri_n, tri_n) > 1e-16:
+                prim["indices"].extend((at + i, at + j, at + k))
+
     def box(self, p, mat, lo, hi):
         x, y, z = lo
         X, Y, Z = hi
@@ -97,7 +193,7 @@ class Model:
                 ([(x, Y, z), (X, Y, z), (X, Y, Z), (x, Y, Z)], (0, 1, 0)),
                 ([(x, y, z), (X, y, z), (X, Y, z), (x, Y, z)], (0, 0, -1)),
                 ([(x, y, Z), (x, Y, Z), (X, Y, Z), (X, y, Z)], (0, 0, 1))]:
-            self.face(p, mat, pts, n)
+            self.convex_face(p, mat, pts, n)
 
     def cylinder(self, p, mat, center, radius, length, axis="z", sides=None):
         sides = sides or (16, 10, 6)[self.lod]
@@ -113,10 +209,10 @@ class Model:
         for i in range(sides):
             j = (i + 1) % sides
             mid = tuple((rings[0][i][k] + rings[1][j][k]) / 2 - center[k] for k in range(3))
-            self.face(p, mat, [rings[0][i], rings[0][j], rings[1][j], rings[1][i]], mid)
+            self.convex_face(p, mat, [rings[0][i], rings[0][j], rings[1][j], rings[1][i]], mid)
         for end, sign in ((0, -1), (1, 1)):
             n = {"x": (sign, 0, 0), "y": (0, sign, 0), "z": (0, 0, sign)}[axis]
-            self.face(p, mat, rings[end], n)
+            self.convex_face(p, mat, rings[end], n)
 
     def bar(self, p, mat, a, b, radius=0.025):
         direction = normal(sub(b, a))
@@ -127,9 +223,9 @@ class Model:
         for i in range(6):
             j = (i + 1) % 6
             out = tuple(rings[0][i][k] - a[k] for k in range(3))
-            self.face(p, mat, [rings[0][i], rings[0][j], rings[1][j], rings[1][i]], out)
-        self.face(p, mat, rings[0], tuple(-qq for qq in direction))
-        self.face(p, mat, rings[1], direction)
+            self.convex_face(p, mat, [rings[0][i], rings[0][j], rings[1][j], rings[1][i]], out)
+        self.convex_face(p, mat, rings[0], tuple(-qq for qq in direction))
+        self.convex_face(p, mat, rings[1], direction)
 
     def stats(self):
         return {"parts": len(self.parts),
@@ -184,6 +280,11 @@ def cut_rectangles(poly, holes, axes=(0, 1)):
 
 
 def aperture_face(m, p, mat, poly, outward, holes=(), axes=(0, 1)):
+    if len(poly) > 3 and not convex(poly):
+        # (an outline that turns inwards, as a car's cross-section with a waist: triangle by triangle, each convex)
+        for i, j, k in ears(poly, outline_normal(poly)):
+            aperture_face(m, p, mat, [poly[i], poly[j], poly[k]], outward, holes, axes)
+        return
     for qq in cut_rectangles(poly, holes, axes):
         # Remove collinear vertices introduced at existing face boundaries.
         while len(qq) > 3:
@@ -193,7 +294,7 @@ def aperture_face(m, p, mat, poly, outward, holes=(), axes=(0, 1)):
                 break
             qq.pop(bad)
         if len(qq) >= 3 and dot(cross(sub(qq[1], qq[0]), sub(qq[2], qq[0])), cross(sub(qq[1], qq[0]), sub(qq[2], qq[0]))) > 1e-18:
-            m.face(p, mat, qq, outward)
+            m.convex_face(p, mat, qq, outward)      # (a piece of a convex polygon is convex)
 
 
 def logo_shapes(segments=64):

@@ -21,8 +21,8 @@ Nimby3D is released under the MIT licence (see `LICENSE`). It includes the softw
 | Materials from ambientCG | in `manager/payload/nimby3d_textures.bin` | CC0 1.0 |
 | Indoor HDRIs from Poly Haven | in `manager/payload/nimby3d_textures.bin` | CC0 1.0 |
 | The author's portrait: art by PoLa | `manager/ui/assets/author-adaihappyjan.png` | © PoLa; not covered by Nimby3D's licence (below) |
-| Nimby3D-chan (Nimby3D酱), the mascot of the appearance skins | `manager/ui/skins/` | AI-generated for Nimby3D (below) |
-| The trees' branch picture | `assets/foliage/leaf_atlas.png`, compiled into `manager/payload/nimby3d.addon64` | AI-generated for Nimby3D (below) |
+| Nimby3D-chan (NIMBY3D 娘), the mascot of the appearance skins | `manager/ui/skins/` | Project asset (below) |
+| The trees' branch picture | `assets/foliage/leaf_atlas.png`, compiled into `manager/payload/nimby3d.addon64` | Project asset (below) |
 
 The traffic's and the boats' 3D models (`manager/payload/ambient_vehicles`) are original work made for Nimby3D and are part of it (MIT). Trains other than Nimby3D's own come from the NIMBY Rails mods you have installed; none are included.
 
@@ -1252,13 +1252,13 @@ The WebView2 SDK files are redistributed with pywebview under the Microsoft WebV
 
 `manager/ui/assets/author-adaihappyjan.png`, shown on the About page, is art by PoLa (pixiv: https://www.pixiv.net/users/26489227; Twitter @PoLa1021_), cropped from the illustration “水着ルビー” (https://www.pixiv.net/artworks/110183004) and used as the author's avatar. © PoLa. The character, 星野ルビー (Hoshino Ruby) from 【推しの子】, © its rights holders. The portrait is not part of what Nimby3D's MIT licence grants: it may not be reused under that licence.
 
-## Nimby3D-chan (Nimby3D酱)
+## Nimby3D-chan (NIMBY3D 娘)
 
-The pictures of the mascot in `manager/ui/skins/` (the appearance skins Lazy Afternoon, Sleepy and Night Shift) were generated with OpenAI image generation for Nimby3D: they are AI-generated, not drawn by an artist. In the program, each skin's picture can be replaced with one of your own (Appearance → Replace picture…).
+The Nimby3D-chan v2 player figure is in `manager/payload/nimby3d_avatar.vrm`. The project mascot also appears in the Lazy Afternoon, Sleepy and Night Shift themes in `manager/ui/skins/`. Choose Appearance → Replace picture… to use your own illustration.
 
 ## The trees' branch picture
 
-`assets/foliage/leaf_atlas.png` (four branch clusters the trees' leaf cards are cut from, compiled into the add-on) was made with AI image generation for Nimby3D on 2026-10-04: it is no photograph and comes from no texture library. The prompt it was made from is in `assets/foliage/README.md` of the repository.
+`assets/foliage/leaf_atlas.png` supplies the four branch clusters used by the add-on. See `assets/foliage/README.md` in the repository for texture layout and transparency.
 
 ## Textures (CC0 1.0, public domain)
 
