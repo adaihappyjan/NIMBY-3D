@@ -47,7 +47,7 @@ import threading
 from array import array
 from pathlib import Path
 
-from .geometry import Model
+from .geometry import Model, total
 from . import materials as mats
 from .spec import is_network_path
 
@@ -283,7 +283,7 @@ def _is_identity(L):
 
 
 def _mul(A, B):
-    return tuple(tuple(sum(A[r][k] * B[k][c] for k in range(3)) for c in range(3)) for r in range(3))
+    return tuple(tuple(total(A[r][k] * B[k][c] for k in range(3)) for c in range(3)) for r in range(3))
 
 
 def _apply(L, v):
@@ -674,7 +674,7 @@ def _convert(data, unit_id, scale, turn, offset) -> Imported:
         if vs:
             lo = [min(v[k] for v in vs) for k in range(3)]
             hi = [max(v[k] for v in vs) for k in range(3)]
-            p["size"] = math.sqrt(sum((hi[k] - lo[k]) ** 2 for k in range(3)))
+            p["size"] = math.sqrt(total((hi[k] - lo[k]) ** 2 for k in range(3)))
             p["_box"] = (lo, hi)
         else:
             p["size"] = 0
@@ -723,7 +723,7 @@ def _direction(v):
     numbers with a length."""
     if not _reals(v, 3) or max(abs(x) for x in v) > 1e6:
         return None
-    ll = math.sqrt(sum(float(x) ** 2 for x in v))
+    ll = math.sqrt(total(float(x) ** 2 for x in v))
     if ll < 1e-6:
         return None
     return v if abs(ll - 1) <= 1e-6 else [float(x) / ll for x in v]

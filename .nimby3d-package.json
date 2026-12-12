@@ -1,7 +1,7 @@
 {
  "tool": "Nimby3D tools/package_release.py",
  "version": "0.1.1",
- "made": "2026-12-11T21:38:06",
+ "made": "2026-12-11T21:54:18",
  "addon_sha256": "7ab0e09823f56c5cffd74bcdabc0b806d675c010ebf6064ff2cece9dd25f7e05",
  "python": "3.13.15",
  "files": {
@@ -46,8 +46,8 @@
   "manager/trainmodel/__init__.py": "60285203dbda6e4d6f1dfc72b72730a8a60a13b0ce22a0be90fb08b266270f56",
   "manager/trainmodel/carbody.py": "769106fe3c441e8094c23dcf889f07ed2d7d99f0bb92c3647e3d4cfbe6b1a881",
   "manager/trainmodel/export.py": "d165863550924c6fe8ef161983d1f5cf83453b5c496fb938cb0dccd241eb2c17",
-  "manager/trainmodel/geometry.py": "8c635435b0d4850770a1aebbbce70fb639181173d9c6685908f65bdea5126541",
-  "manager/trainmodel/glbimport.py": "889fd5d983ca9fc00e13945bd3c1a477805fd2d2cbdf30195e6ae6e8ad5fafb7",
+  "manager/trainmodel/geometry.py": "5947a89b8581a4e95e9224e1defe43f49eaac000b4d8d1e091b74bd383e216eb",
+  "manager/trainmodel/glbimport.py": "c02638833f5e6df41a834bf5ba20870d2ab6c4080e170a3b83fb2fb8b7eb3814",
   "manager/trainmodel/gov.py": "4427a5a937385a8cea1e4595b4271447f4b751dcf778f4cb1c564a4ca45ad3a1",
   "manager/trainmodel/hood.py": "a13951049bc49786322d12805d56197a2079f32f149556ed042749dadbce0812",
   "manager/trainmodel/interior.py": "2258eaded95df4602070ce04b02f594787c010b5262fb15ee610bf3218123d7b",
@@ -393,6 +393,6 @@
   "README.zh-CN.md": "e596e47e71156ed39af3a96e89119af10f9d5c60f3f28c7182dedf78ce8c7dfb",
   "THIRD_PARTY_NOTICES.md": "a12c8046bf45e96f3e5a4c90cef3bdd3f2803b6b9a1cbd87985a87209cc04d25",
   ".gitattributes": "c9abbd781ecd890ad6d5e2eeab90767f5e7e8f489058c1ba916a0246f5d076c5",
-  "Nimby3D.exe": "b6b3b57c3b402043c35ce134ffc54792013c0294fc7d87e5056b40f59d7b434e"
+  "Nimby3D.exe": "a4675d15dbed2ce29ae0126d7533d140395456e9f79a35626772af352dcc0fa1"
  }
 }

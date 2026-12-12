@@ -21,8 +21,19 @@ def cross(a, b):
     return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
 
 
+def total(xs):
+    """The sum of numbers, added one after the other. From Python 3.12 on sum() of floats is no longer that (it
+    carries the rounding along), so the same model came out with other last digits, and other hashes, under another
+    Python (the tests ran under 3.10, the program ships with 3.13). A model's files are the same whichever Python
+    wrote them: every sum that reaches them is made here."""
+    t = 0.0
+    for x in xs:
+        t += x
+    return t
+
+
 def dot(a, b):
-    return sum(x * y for x, y in zip(a, b))
+    return total(x * y for x, y in zip(a, b))
 
 
 def normal(v):
